@@ -134,6 +134,7 @@ import com.lebrit.wdttpanel.data.NotificationHelper
 import com.lebrit.wdttpanel.data.PanelSyncWorker
 import com.lebrit.wdttpanel.data.ProfileTools
 import com.lebrit.wdttpanel.model.AppTab
+import com.lebrit.wdttpanel.model.AppThemeMode
 import com.lebrit.wdttpanel.model.AppUiState
 import com.lebrit.wdttpanel.model.CleanupResult
 import com.lebrit.wdttpanel.model.ConnectionStatus
@@ -163,9 +164,9 @@ class MainActivity : ComponentActivity() {
         }
         val launchImport = importTextFromIntent(intent)
         setContent {
-            WdttTheme {
-                val viewModel: WdttViewModel = viewModel()
-                val state by viewModel.state.collectAsStateWithLifecycle()
+            val viewModel: WdttViewModel = viewModel()
+            val state by viewModel.state.collectAsStateWithLifecycle()
+            WdttTheme(themeMode = state.themeMode) {
                 LaunchedEffect(launchImport) {
                     if (!launchImport.isNullOrBlank()) viewModel.importProfiles(launchImport)
                 }
@@ -192,8 +193,13 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun WdttTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+private fun WdttTheme(themeMode: AppThemeMode, content: @Composable () -> Unit) {
+    val systemDark = isSystemInDarkTheme()
+    val dark = when (themeMode) {
+        AppThemeMode.System -> systemDark
+        AppThemeMode.Light -> false
+        AppThemeMode.Dark -> true
+    }
     val scheme = if (dark) {
         darkColorScheme(
             primary = Color(0xFF7DD3FC),
@@ -332,6 +338,7 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
                 )
                 state.selectedTab == AppTab.Settings -> SettingsScreen(
                     state = state,
+                    onThemeMode = viewModel::setThemeMode,
                     onLoadTelegram = viewModel::loadTelegramSettings,
                     onSaveTelegram = viewModel::saveTelegramSettings,
                     onTestTelegram = viewModel::testTelegramSettings,
@@ -1391,6 +1398,7 @@ private fun ProfilesScreen(
 @Composable
 private fun SettingsScreen(
     state: AppUiState,
+    onThemeMode: (AppThemeMode) -> Unit,
     onLoadTelegram: () -> Unit,
     onSaveTelegram: (Boolean, String, String) -> Unit,
     onTestTelegram: () -> Unit,
@@ -1418,6 +1426,12 @@ private fun SettingsScreen(
             }
         }
         item {
+            AppearanceCard(
+                themeMode = state.themeMode,
+                onThemeMode = onThemeMode,
+            )
+        }
+        item {
             TelegramSettingsCard(
                 settings = state.telegram,
                 onRefresh = onLoadTelegram,
@@ -1438,6 +1452,32 @@ private fun SettingsScreen(
                 onPreview = onPreviewCleanup,
                 onApply = onApplyCleanup,
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AppearanceCard(
+    themeMode: AppThemeMode,
+    onThemeMode: (AppThemeMode) -> Unit,
+) {
+    Card(
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SectionTitle(Icons.Default.Tune, "Внешний вид")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppThemeMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = themeMode == mode,
+                        onClick = { onThemeMode(mode) },
+                        label = { Text(mode.label) },
+                    )
+                }
+            }
         }
     }
 }
@@ -3119,6 +3159,13 @@ private val HashMode.label: String
     get() = when (this) {
         HashMode.Shared -> "Общий хеш"
         HashMode.Rotate -> "По очереди"
+    }
+
+private val AppThemeMode.label: String
+    get() = when (this) {
+        AppThemeMode.System -> "Системная"
+        AppThemeMode.Light -> "Светлая"
+        AppThemeMode.Dark -> "Тёмная"
     }
 
 private fun tabItems(): List<TabItem> = listOf(

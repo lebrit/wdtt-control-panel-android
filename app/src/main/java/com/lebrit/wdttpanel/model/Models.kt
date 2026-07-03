@@ -22,9 +22,17 @@ data class ServerProfile(
 data class StoredState(
     val activeServerId: String? = null,
     val servers: List<ServerProfile> = emptyList(),
+    val themeMode: AppThemeMode = AppThemeMode.System,
     val favoriteUsers: Map<String, List<String>> = emptyMap(),
     val userHistory: Map<String, List<UserHistoryPoint>> = emptyMap(),
 )
+
+@Serializable
+enum class AppThemeMode {
+    System,
+    Light,
+    Dark,
+}
 
 @Serializable
 enum class ConnectionStatus {
@@ -230,6 +238,7 @@ data class AppUiState(
     val loading: Boolean = false,
     val servers: List<ServerProfile> = emptyList(),
     val activeServerId: String? = null,
+    val themeMode: AppThemeMode = AppThemeMode.System,
     val selectedTab: AppTab = AppTab.Servers,
     val overview: OverviewSummary? = null,
     val users: List<UserSummary> = emptyList(),

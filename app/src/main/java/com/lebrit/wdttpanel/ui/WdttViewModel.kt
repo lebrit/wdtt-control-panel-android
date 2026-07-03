@@ -8,6 +8,7 @@ import com.lebrit.wdttpanel.data.PanelApiClient
 import com.lebrit.wdttpanel.data.ProfileTools
 import com.lebrit.wdttpanel.data.SecureServerStore
 import com.lebrit.wdttpanel.model.AppTab
+import com.lebrit.wdttpanel.model.AppThemeMode
 import com.lebrit.wdttpanel.model.AppUiState
 import com.lebrit.wdttpanel.model.CleanupFile
 import com.lebrit.wdttpanel.model.CleanupItem
@@ -63,6 +64,7 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     servers = stored.servers,
                     activeServerId = activeId,
+                    themeMode = stored.themeMode,
                     selectedTab = if (stored.servers.isEmpty()) AppTab.Servers else AppTab.Dashboard,
                     favoriteUsers = favoritesFor(activeId),
                     userHistory = historyFor(activeId),
@@ -82,6 +84,13 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearGeneratedLinks() {
         _state.update { it.copy(generatedLinks = null) }
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        viewModelScope.launch {
+            _state.update { it.copy(themeMode = mode, message = null, error = null) }
+            persist(_state.value.servers, _state.value.activeServerId)
+        }
     }
 
     fun refresh() {
@@ -836,6 +845,7 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
             StoredState(
                 activeServerId = activeId,
                 servers = servers,
+                themeMode = _state.value.themeMode,
                 favoriteUsers = favoriteUsersByServer.mapValues { it.value.sorted() },
                 userHistory = userHistoryByServer,
             ),
