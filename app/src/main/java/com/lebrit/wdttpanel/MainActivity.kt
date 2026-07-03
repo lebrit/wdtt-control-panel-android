@@ -1519,7 +1519,10 @@ private fun CleanupResultView(result: CleanupResult?) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FlowStatusRow {
-            StatusPill(Icons.Default.Storage, formatBytes(result.estimatedFreedBytes))
+            StatusPill(
+                Icons.Default.Storage,
+                if (result.applied) "Освобождено ${formatBytes(result.estimatedFreedBytes)}" else "Можно очистить ${formatBytes(result.estimatedFreedBytes)}",
+            )
             StatusPill(Icons.Default.History, "${result.keepDays} дней journal")
             StatusPill(Icons.Default.CheckCircle, if (result.applied) "Очищено" else "Оценка")
         }
@@ -1532,7 +1535,7 @@ private fun CleanupResultView(result: CleanupResult?) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(cleanupTargetLabel(item.target), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                     Text(
-                        cleanupItemSummary(item),
+                        cleanupItemSummary(item, result.applied),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1551,7 +1554,7 @@ private fun cleanupTargetLabel(value: String): String =
         else -> value
     }
 
-private fun cleanupItemSummary(item: com.lebrit.wdttpanel.model.CleanupItem): String =
+private fun cleanupItemSummary(item: com.lebrit.wdttpanel.model.CleanupItem, applied: Boolean): String =
     when (item.target) {
         "service_logs" -> {
             val existing = item.files.count { it.exists }
@@ -1559,7 +1562,8 @@ private fun cleanupItemSummary(item: com.lebrit.wdttpanel.model.CleanupItem): St
             val skipped = item.files.count { it.skipped || it.error.isNotBlank() }
             val problem = item.files.firstOrNull { it.skipped || it.error.isNotBlank() }
             buildList {
-                add(formatBytes(item.freedBytes))
+                add(if (applied) "освобождено ${formatBytes(item.freedBytes)}" else "можно очистить ${formatBytes(item.freedBytes)}")
+                if (applied && item.remainingBytes >= 0) add("осталось ${formatBytes(item.remainingBytes)}")
                 add("файлов: $existing")
                 if (cleared > 0) add("очищено: $cleared")
                 if (skipped > 0) add("пропущено: $skipped")
@@ -1569,8 +1573,24 @@ private fun cleanupItemSummary(item: com.lebrit.wdttpanel.model.CleanupItem): St
                 }
             }.joinToString(" · ")
         }
-        "package_cache" -> item.error.ifBlank { "${formatBytes(item.freedBytes)}${if (item.command.isNotBlank()) " · ${item.command}" else ""}" }
-        "journal" -> item.error.ifBlank { if (item.available) item.detail.ifBlank { "Готово" } else item.detail.ifBlank { "Недоступно" } }
+        "package_cache" -> item.error.ifBlank {
+            buildList {
+                add(if (applied) "освобождено ${formatBytes(item.freedBytes)}" else "можно очистить ${formatBytes(item.freedBytes)}")
+                if (applied && item.remainingBytes >= 0) add("осталось ${formatBytes(item.remainingBytes)}")
+                if (item.command.isNotBlank()) add(item.command)
+            }.joinToString(" · ")
+        }
+        "journal" -> item.error.ifBlank {
+            if (!item.available) {
+                item.detail.ifBlank { "Недоступно" }
+            } else {
+                buildList {
+                    add(if (applied) "освобождено ${formatBytes(item.freedBytes)}" else "можно очистить ${formatBytes(item.freedBytes)}")
+                    if (applied && item.remainingBytes >= 0) add("осталось ${formatBytes(item.remainingBytes)}")
+                    if (item.detail.isNotBlank()) add(item.detail)
+                }.joinToString(" · ").ifBlank { "Готово" }
+            }
+        }
         "failed_units" -> item.error.ifBlank { if (item.available) "Готово" else "Недоступно" }
         else -> formatBytes(item.freedBytes)
     }

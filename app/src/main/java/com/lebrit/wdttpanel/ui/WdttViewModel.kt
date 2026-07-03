@@ -876,7 +876,9 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                 val obj = item as? JsonObject ?: return@mapNotNull null
                 CleanupItem(
                     target = obj.text("target"),
+                    beforeBytes = obj.long("before_bytes"),
                     freedBytes = obj.long("freed_bytes"),
+                    remainingBytes = obj.long("remaining_bytes", -1L),
                     available = obj.bool("available", true),
                     detail = obj.text("detail"),
                     error = obj.text("error"),
@@ -887,6 +889,8 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                             name = fileObj.text("name"),
                             path = fileObj.text("path"),
                             bytes = fileObj.long("bytes"),
+                            beforeBytes = fileObj.long("before_bytes", fileObj.long("bytes")),
+                            afterBytes = fileObj.long("after_bytes", fileObj.long("bytes")),
                             exists = fileObj.bool("exists"),
                             cleared = fileObj.bool("cleared"),
                             skipped = fileObj.bool("skipped"),

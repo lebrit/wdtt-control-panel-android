@@ -136,6 +136,8 @@ data class CleanupFile(
     val name: String,
     val path: String,
     val bytes: Long,
+    val beforeBytes: Long = bytes,
+    val afterBytes: Long = bytes,
     val exists: Boolean,
     val cleared: Boolean = false,
     val skipped: Boolean = false,
@@ -145,7 +147,9 @@ data class CleanupFile(
 
 data class CleanupItem(
     val target: String,
+    val beforeBytes: Long = 0L,
     val freedBytes: Long = 0L,
+    val remainingBytes: Long = -1L,
     val available: Boolean = true,
     val detail: String = "",
     val error: String = "",
