@@ -800,6 +800,7 @@ private fun UsersScreen(
                     UserSort.Name -> list.sortedBy { it.displayName.lowercase() }
                     UserSort.Traffic -> list.sortedByDescending { it.totalBytes }
                     UserSort.Status -> list.sortedWith(compareBy<UserSummary> { !it.connected }.thenBy { it.deactivated }.thenBy { it.displayName.lowercase() })
+                    UserSort.Activity -> list.sortedWith(compareByDescending<UserSummary> { it.lastActivityAt }.thenBy { it.displayName.lowercase() })
                 }
             }
     }
@@ -1057,6 +1058,7 @@ private fun UserCard(
     onEdit: () -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     Card(
         shape = RoundedCornerShape(8.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1075,7 +1077,10 @@ private fun UserCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                FilledIconButton(onClick = { clipboard.setText(AnnotatedString(user.password)) }) {
+                FilledIconButton(onClick = {
+                    clipboard.setText(AnnotatedString(user.password))
+                    Toast.makeText(context, "Пароль скопирован", Toast.LENGTH_SHORT).show()
+                }) {
                     Icon(Icons.Default.ContentCopy, contentDescription = "Скопировать пароль")
                 }
             }
@@ -1103,7 +1108,10 @@ private fun UserCard(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (user.ports.isNotBlank()) CopyablePill(Icons.Default.Tune, user.ports)
                 if (user.vkHash.isNotBlank()) CopyablePill(Icons.Default.Key, user.vkHash)
-                if (user.lastHandshake > 0) StatusPill(Icons.Default.History, handshakeLabel(user.lastHandshake))
+                StatusPill(Icons.Default.History, activityLabel(user.lastActivityAt))
+                if (user.lastHandshake > 0 && user.lastHandshake != user.lastActivityAt) {
+                    StatusPill(Icons.Default.Refresh, handshakeLabel(user.lastHandshake))
+                }
             }
 
             HorizontalDivider()
@@ -1194,6 +1202,7 @@ private fun ProfilesScreen(
         item {
             VkHashPanel(
                 hashes = state.vkHashes,
+                users = state.users,
                 value = hashInput,
                 onValue = { hashInput = it },
                 onAdd = {
@@ -1450,6 +1459,7 @@ private fun SubscriptionCard(
 @Composable
 private fun VkHashPanel(
     hashes: List<String>,
+    users: List<UserSummary>,
     value: String,
     onValue: (String) -> Unit,
     onAdd: () -> Unit,
@@ -1460,6 +1470,16 @@ private fun VkHashPanel(
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     var showImport by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<String?>(null) }
+    var hashFilter by remember { mutableStateOf("") }
+    val usageByHash = remember(hashes, users) {
+        hashes.associateWith { hash ->
+            users.count { user -> splitHashes(user.vkHash).contains(hash) }
+        }
+    }
+    val filteredHashes = remember(hashes, hashFilter) {
+        if (hashFilter.isBlank()) hashes else hashes.filter { it.contains(hashFilter.trim(), ignoreCase = true) }
+    }
     Card(
         shape = RoundedCornerShape(8.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1492,21 +1512,53 @@ private fun VkHashPanel(
                     Text("Импорт")
                 }
             }
-            FlowStatusRow {
-                hashes.forEach { hash ->
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        AssistChip(
-                            onClick = {
+            if (hashes.isEmpty()) {
+                Text(
+                    "Библиотека пока пуста",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                OutlinedTextField(
+                    value = hashFilter,
+                    onValueChange = { hashFilter = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Поиск в библиотеке") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                )
+                Text(
+                    "Показано ${filteredHashes.size} из ${hashes.size}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(onClick = {
+                    clipboard.setText(AnnotatedString(filteredHashes.joinToString("\n")))
+                    Toast.makeText(context, "Список скопирован", Toast.LENGTH_SHORT).show()
+                }, enabled = filteredHashes.isNotEmpty()) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Копировать список")
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    filteredHashes.forEach { hash ->
+                        HashLibraryRow(
+                            hash = hash,
+                            usageCount = usageByHash[hash] ?: 0,
+                            onCopy = {
                                 clipboard.setText(AnnotatedString(hash))
                                 Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
                             },
-                            label = { Text(hash, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onDelete = { pendingDelete = hash },
                         )
-                        IconButton(onClick = { onDelete(hash) }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.Delete, contentDescription = "Удалить VK-хеш", tint = MaterialTheme.colorScheme.error)
-                        }
                     }
+                }
+                if (filteredHashes.isEmpty()) {
+                    Text(
+                        "По такому фильтру хешей нет",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -1522,6 +1574,77 @@ private fun VkHashPanel(
                 onImport(it)
             },
         )
+    }
+    pendingDelete?.let { hash ->
+        val usageCount = usageByHash[hash] ?: 0
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Удалить VK-хеш") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(hash, fontFamily = FontFamily.Monospace)
+                    if (usageCount > 0) {
+                        Text(
+                            "Этот хеш назначен пользователям: $usageCount. Удаление уберёт его только из библиотеки, у пользователей он останется до редактирования.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    pendingDelete = null
+                    onDelete(hash)
+                }) { Text("Удалить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Отмена") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun HashLibraryRow(
+    hash: String,
+    usageCount: Int,
+    onCopy: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, top = 6.dp, end = 4.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    hash,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    if (usageCount > 0) "Используется у пользователей: $usageCount" else "Не используется",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (usageCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(onClick = onCopy, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Default.ContentCopy, contentDescription = "Скопировать VK-хеш")
+            }
+            IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Default.Delete, contentDescription = "Удалить VK-хеш", tint = MaterialTheme.colorScheme.error)
+            }
+        }
     }
 }
 
@@ -2397,6 +2520,7 @@ private enum class UserSort(val label: String) {
     Name("Имя"),
     Traffic("Трафик"),
     Status("Статус"),
+    Activity("Активность"),
 }
 
 private data class TabItem(
@@ -2494,6 +2618,9 @@ private fun daysUntilExpiration(timestamp: Long): String {
 
 private fun handshakeLabel(timestamp: Long): String =
     "HS ${dateLabel(timestamp)}"
+
+private fun activityLabel(timestamp: Long): String =
+    if (timestamp > 0L) "Активность ${dateLabel(timestamp)}" else "Без активности"
 
 private fun dateLabel(timestamp: Long): String {
     val millis = if (timestamp < 10_000_000_000L) timestamp * 1000 else timestamp
