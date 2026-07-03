@@ -2,6 +2,7 @@ package com.lebrit.wdttpanel
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -303,6 +304,7 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
                 state.selectedTab == AppTab.Users -> UsersScreen(
                     users = state.users,
                     savedHashes = state.vkHashes,
+                    activeServer = state.activeServer,
                     favoriteUsers = state.favoriteUsers,
                     userHistory = state.userHistory,
                     onCreate = { showCreateUser = true },
@@ -314,6 +316,7 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
                     onBulk = viewModel::bulkUserAction,
                     onBulkEdit = viewModel::updateUsersBulk,
                     onEdit = { editingUser = it },
+                    onOpenProfiles = { viewModel.selectTab(AppTab.Profiles) },
                 )
                 state.selectedTab == AppTab.Profiles -> ProfilesScreen(
                     state = state,
@@ -782,6 +785,7 @@ private fun HealthPanel(overview: OverviewSummary?) {
 private fun UsersScreen(
     users: List<UserSummary>,
     savedHashes: List<String>,
+    activeServer: ServerProfile?,
     favoriteUsers: Set<String>,
     userHistory: Map<String, List<UserHistoryPoint>>,
     onCreate: () -> Unit,
@@ -793,6 +797,7 @@ private fun UsersScreen(
     onBulk: (UserBulkAction, List<String>, String) -> Unit,
     onBulkEdit: (List<UserSummary>, String, String, String, Boolean, Boolean) -> Unit,
     onEdit: (UserSummary) -> Unit,
+    onOpenProfiles: () -> Unit,
 ) {
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(UserFilter.All) }
@@ -801,6 +806,7 @@ private fun UsersScreen(
     var expandedPasswords by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingDelete by remember { mutableStateOf<UserSummary?>(null) }
     var pendingBulk by remember { mutableStateOf<UserBulkAction?>(null) }
+    var qrProfile by remember { mutableStateOf<QwdttProfile?>(null) }
     var showBulkEdit by remember { mutableStateOf(false) }
     var bulkDays by remember { mutableStateOf("30") }
 
@@ -933,6 +939,7 @@ private fun UsersScreen(
                 expanded = user.password in expandedPasswords,
                 favorite = user.password in favoriteUsers,
                 history = userHistory[user.password].orEmpty(),
+                connectionProfile = activeServer?.let { ProfileTools.userProfile(it, user) },
                 onSelected = { selected ->
                     selectedPasswords = if (selected) {
                         selectedPasswords + user.password
@@ -953,6 +960,8 @@ private fun UsersScreen(
                 onResetTraffic = { onResetTraffic(user) },
                 onSetEnabled = { enabled -> onSetEnabled(user, enabled) },
                 onEdit = { onEdit(user) },
+                onQr = { qrProfile = it },
+                onOpenProfiles = onOpenProfiles,
             )
         }
     }
@@ -989,6 +998,12 @@ private fun UsersScreen(
             dismissButton = {
                 TextButton(onClick = { pendingBulk = null }) { Text("Отмена") }
             },
+        )
+    }
+    qrProfile?.let { profile ->
+        QrDialog(
+            profile = profile,
+            onDismiss = { qrProfile = null },
         )
     }
     if (showBulkEdit) {
@@ -1125,6 +1140,7 @@ private fun UserCard(
     expanded: Boolean,
     favorite: Boolean,
     history: List<UserHistoryPoint>,
+    connectionProfile: QwdttProfile?,
     onSelected: (Boolean) -> Unit,
     onToggleExpanded: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -1133,6 +1149,8 @@ private fun UserCard(
     onResetTraffic: () -> Unit,
     onSetEnabled: (Boolean) -> Unit,
     onEdit: () -> Unit,
+    onQr: (QwdttProfile) -> Unit,
+    onOpenProfiles: () -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -1208,6 +1226,14 @@ private fun UserCard(
                     if (user.expired) StatusPill(Icons.Default.Warning, "Истёк")
                     if (user.deactivated) StatusPill(Icons.Default.PowerSettingsNew, "Отключён")
                     user.attentionReason()?.let { StatusPill(Icons.Default.Warning, it) }
+                }
+
+                connectionProfile?.let { profile ->
+                    UserConnectionPanel(
+                        profile = profile,
+                        onQr = { onQr(profile) },
+                        onOpenProfiles = onOpenProfiles,
+                    )
                 }
 
                 StatusExplanationCard(user = user, history = history)
@@ -2746,6 +2772,61 @@ private fun UserMiniIndicators(user: UserSummary, favorite: Boolean) {
         if (user.deactivated) MiniIndicator(Icons.Default.PowerSettingsNew, MaterialTheme.colorScheme.error, "Отключён")
         if (user.expired || user.needsAttention()) MiniIndicator(Icons.Default.Warning, MaterialTheme.colorScheme.error, "Требует внимания")
         MiniMetric(Icons.Default.Speed, formatBytes(user.totalBytes))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UserConnectionPanel(
+    profile: QwdttProfile,
+    onQr: () -> Unit,
+    onOpenProfiles: () -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val qwdttLink = remember(profile) { ProfileTools.qwdttLink(profile) }
+
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text("Подключение", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(qwdttLink)))
+                        }.onFailure {
+                            clipboard.setText(AnnotatedString(qwdttLink))
+                            Toast.makeText(context, "Клиент не найден, ссылка скопирована", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Открыть")
+                }
+                OutlinedButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(qwdttLink))
+                        Toast.makeText(context, "qwdtt:// скопирована", Toast.LENGTH_SHORT).show()
+                    },
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Ссылка")
+                }
+                IconButton(onClick = onQr) {
+                    Icon(Icons.Default.Security, contentDescription = "QR")
+                }
+                TextButton(onClick = onOpenProfiles) { Text("Профили") }
+            }
+        }
     }
 }
 
