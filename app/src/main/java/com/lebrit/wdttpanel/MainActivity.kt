@@ -306,6 +306,7 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
                         editingServer = null
                         showServerDialog = true
                     },
+                    onOpenTab = viewModel::selectTab,
                 )
                 state.selectedTab == AppTab.Users -> UsersScreen(
                     users = state.users,
@@ -516,6 +517,7 @@ private fun DashboardScreen(
     onSwitch: (String) -> Unit,
     onService: (String) -> Unit,
     onAddServer: () -> Unit,
+    onOpenTab: (AppTab) -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -531,6 +533,7 @@ private fun DashboardScreen(
                 onAddServer = onAddServer,
             )
         }
+        item { CommandCenterPanel(state = state, onOpenTab = onOpenTab) }
         item { MetricGrid(overview = state.overview) }
         item { ResourcePanel(overview = state.overview) }
         item { ServicePanel(overview = state.overview, onService = onService) }
@@ -630,6 +633,99 @@ private fun ServerHero(
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CommandCenterPanel(state: AppUiState, onOpenTab: (AppTab) -> Unit) {
+    val nowSec = System.currentTimeMillis() / 1000L
+    val users = state.users
+    val attentionCount = users.count { it.needsAttention() }
+    val expiringCount = users.count { it.expiresAt in 1..(nowSec + 7L * 86400L) }
+    val unboundCount = users.count { !it.bound }
+    val offlineServers = state.servers.count { it.lastStatus == ConnectionStatus.Offline }
+    val insights = buildList {
+        if (state.overview?.serviceActive == false) {
+            add(DashboardInsight("WDTT", "остановлен", Icons.Default.Warning, InsightTone.Warning))
+        }
+        if (attentionCount > 0) {
+            add(DashboardInsight("Внимание", attentionCount.toString(), Icons.Default.Warning, InsightTone.Warning))
+        }
+        if (expiringCount > 0) {
+            add(DashboardInsight("Истекают", expiringCount.toString(), Icons.Default.History, InsightTone.Warning))
+        }
+        if (unboundCount > 0) {
+            add(DashboardInsight("Без устройства", unboundCount.toString(), Icons.Default.LinkOff, InsightTone.Normal))
+        }
+        if (offlineServers > 0) {
+            add(DashboardInsight("Серверы", "$offlineServers офлайн", Icons.Default.Storage, InsightTone.Warning))
+        }
+        if (isEmpty()) {
+            add(DashboardInsight("Состояние", "спокойно", Icons.Default.CheckCircle, InsightTone.Good))
+        }
+    }
+
+    Card(
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionTitle(Icons.Default.Dashboard, "Центр действий")
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                insights.forEach { insight -> DashboardInsightPill(insight) }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                QuickRouteButton(Icons.Default.Groups, "Люди", "статусы", onClick = { onOpenTab(AppTab.Users) })
+                QuickRouteButton(Icons.Default.Key, "Профили", "ссылки", onClick = { onOpenTab(AppTab.Profiles) })
+                QuickRouteButton(Icons.Default.Tune, "Очистка", "система", onClick = { onOpenTab(AppTab.Settings) })
+                QuickRouteButton(Icons.Default.Terminal, "Логи", "журналы", onClick = { onOpenTab(AppTab.Logs) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun DashboardInsightPill(insight: DashboardInsight) {
+    val color = when (insight.tone) {
+        InsightTone.Good -> Color(0xFF16A34A).copy(alpha = 0.12f)
+        InsightTone.Warning -> MaterialTheme.colorScheme.tertiaryContainer
+        InsightTone.Normal -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    }
+    val contentColor = when (insight.tone) {
+        InsightTone.Good -> Color(0xFF15803D)
+        InsightTone.Warning -> MaterialTheme.colorScheme.onTertiaryContainer
+        InsightTone.Normal -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = color,
+        contentColor = contentColor,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(insight.icon, contentDescription = null, modifier = Modifier.size(16.dp))
+            Text(insight.label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            Text(insight.value, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun QuickRouteButton(icon: ImageVector, label: String, detail: String, onClick: () -> Unit) {
+    OutlinedButton(onClick = onClick) {
+        Icon(icon, contentDescription = null)
+        Spacer(Modifier.width(8.dp))
+        Column {
+            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            Text(detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
     }
 }
@@ -1385,6 +1481,7 @@ private fun ProfilesScreen(
     var showImport by remember { mutableStateOf(false) }
     var qrProfile by remember { mutableStateOf<QwdttProfile?>(null) }
     var hashInput by remember { mutableStateOf("") }
+    var profileSearch by remember { mutableStateOf("") }
     var expandedProfiles by remember { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(state.activeServerId) {
         if (state.activeServer != null) onLoadHashes()
@@ -1395,6 +1492,9 @@ private fun ProfilesScreen(
     val subscription = state.qwdttSubscription
     val profiles = (subscription?.profiles ?: localProfiles) + state.importedProfiles
     val userByPassword = state.users.associateBy { it.password }
+    val filteredProfiles = remember(profiles, profileSearch, userByPassword) {
+        profiles.filter { profile -> profile.matchesProfileSearch(profileSearch, userByPassword[profile.password]) }
+    }
     LaunchedEffect(profiles) {
         val existing = profiles.map { it.profileKey() }.toSet()
         expandedProfiles = expandedProfiles.filter { it in existing }.toSet()
@@ -1448,27 +1548,23 @@ private fun ProfilesScreen(
         }
         if (profiles.isNotEmpty()) {
             item {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { expandedProfiles = profiles.map { it.profileKey() }.toSet() }) {
-                        Icon(Icons.Default.ExpandMore, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Развернуть")
-                    }
-                    OutlinedButton(
-                        onClick = { expandedProfiles = emptySet() },
-                        enabled = expandedProfiles.isNotEmpty(),
-                    ) {
-                        Icon(Icons.Default.ExpandLess, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Свернуть")
-                    }
-                }
+                ProfileListControls(
+                    search = profileSearch,
+                    onSearch = { profileSearch = it },
+                    shown = filteredProfiles.size,
+                    total = profiles.size,
+                    canCollapse = expandedProfiles.isNotEmpty(),
+                    onExpand = { expandedProfiles = filteredProfiles.map { it.profileKey() }.toSet() },
+                    onCollapse = { expandedProfiles = emptySet() },
+                )
             }
         }
         if (profiles.isEmpty()) {
             item { EmptyCard("Профилей пока нет") }
+        } else if (filteredProfiles.isEmpty()) {
+            item { EmptyCard("По такому поиску профилей нет") }
         }
-        items(profiles, key = { it.profileKey() }) { profile ->
+        items(filteredProfiles, key = { it.profileKey() }) { profile ->
             val key = profile.profileKey()
             QwdttProfileCard(
                 profile = profile,
@@ -1503,6 +1599,55 @@ private fun ProfilesScreen(
             profile = profile,
             onDismiss = { qrProfile = null },
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProfileListControls(
+    search: String,
+    onSearch: (String) -> Unit,
+    shown: Int,
+    total: Int,
+    canCollapse: Boolean,
+    onExpand: () -> Unit,
+    onCollapse: () -> Unit,
+) {
+    Card(
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(
+                value = search,
+                onValueChange = onSearch,
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Поиск профиля") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Показано $shown из $total",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onExpand, enabled = shown > 0) {
+                    Icon(Icons.Default.ExpandMore, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Развернуть найденные")
+                }
+                OutlinedButton(onClick = onCollapse, enabled = canCollapse) {
+                    Icon(Icons.Default.ExpandLess, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Свернуть")
+                }
+            }
+        }
     }
 }
 
@@ -3241,6 +3386,19 @@ private fun <T> DropdownSelector(
 
 private data class Metric(val label: String, val value: String, val icon: ImageVector)
 
+private data class DashboardInsight(
+    val label: String,
+    val value: String,
+    val icon: ImageVector,
+    val tone: InsightTone,
+)
+
+private enum class InsightTone {
+    Good,
+    Normal,
+    Warning,
+}
+
 private data class UserQuickSlice(
     val filter: UserFilter,
     val label: String,
@@ -3251,6 +3409,22 @@ private data class UserQuickSlice(
 private data class LogSource(val value: String, val label: String)
 
 private fun QwdttProfile.profileKey(): String = "$peer|$password|$hashes|$source"
+
+private fun QwdttProfile.matchesProfileSearch(query: String, user: UserSummary?): Boolean {
+    val normalized = query.trim().lowercase(Locale.getDefault())
+    if (normalized.isBlank()) return true
+    return listOf(
+        name,
+        peer,
+        hashes,
+        password,
+        source,
+        user?.label.orEmpty(),
+        user?.deviceIp.orEmpty(),
+        user?.ports.orEmpty(),
+        user?.vkHash.orEmpty(),
+    ).any { it.lowercase(Locale.getDefault()).contains(normalized) }
+}
 
 private enum class UserFilter(val label: String) {
     All("Все"),
