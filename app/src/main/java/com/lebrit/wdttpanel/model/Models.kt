@@ -11,6 +11,7 @@ data class ServerProfile(
     val password: String = "",
     val token: String = "",
     val allowInsecureTls: Boolean = false,
+    val alertsEnabled: Boolean = true,
     val version: String = "",
     val lastStatus: ConnectionStatus = ConnectionStatus.Unknown,
     val lastCheckedAt: Long = 0L,

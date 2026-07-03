@@ -27,7 +27,7 @@ class PanelSyncWorker(
                 val authed = authenticate(server)
                 val overview = api.overview(authed)
                 val service = overview["service"]?.jsonObject ?: JsonObject(emptyMap())
-                if (service["active"]?.jsonPrimitive?.booleanOrNull != true) {
+                if (server.alertsEnabled && service["active"]?.jsonPrimitive?.booleanOrNull != true) {
                     NotificationHelper.notify(
                         applicationContext,
                         "WDTT остановлен",
@@ -35,11 +35,13 @@ class PanelSyncWorker(
                     )
                 }
             }.onFailure { error ->
-                NotificationHelper.notify(
-                    applicationContext,
-                    "WDTT сервер недоступен",
-                    "${server.name}: ${error.message ?: "ошибка проверки"}",
-                )
+                if (server.alertsEnabled) {
+                    NotificationHelper.notify(
+                        applicationContext,
+                        "WDTT сервер недоступен",
+                        "${server.name}: ${error.message ?: "ошибка проверки"}",
+                    )
+                }
             }
         }
         return Result.success()

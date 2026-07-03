@@ -372,6 +372,7 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
         username: String,
         password: String,
         allowInsecureTls: Boolean,
+        alertsEnabled: Boolean,
     ) {
         viewModelScope.launch {
             val current = _state.value.servers.firstOrNull { it.id == editingId }
@@ -390,6 +391,7 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                     username = username.trim(),
                     password = savedPassword,
                     allowInsecureTls = allowInsecureTls,
+                    alertsEnabled = alertsEnabled,
                 )
                 val info = api.info(candidate)
                 val login = api.login(candidate, savedPassword)
@@ -462,6 +464,22 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             if (active != null) refresh()
+        }
+    }
+
+    fun setServerAlertsEnabled(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val next = _state.value.servers.map { server ->
+                if (server.id == id) server.copy(alertsEnabled = enabled) else server
+            }
+            persist(next, _state.value.activeServerId)
+            _state.update {
+                it.copy(
+                    servers = next,
+                    message = if (enabled) "Уведомления сервера включены" else "Уведомления сервера отключены",
+                    error = null,
+                )
+            }
         }
     }
 

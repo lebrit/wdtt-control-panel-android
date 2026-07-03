@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -344,6 +345,7 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
                     },
                     onDelete = viewModel::deleteServer,
                     onSwitch = viewModel::switchServer,
+                    onAlertsChange = viewModel::setServerAlertsEnabled,
                 )
             }
 
@@ -372,9 +374,9 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
         ServerDialog(
             server = editingServer,
             onDismiss = { showServerDialog = false },
-            onSave = { id, name, url, username, password, insecure ->
+            onSave = { id, name, url, username, password, insecure, alerts ->
                 showServerDialog = false
-                viewModel.saveServer(id, name, url, username, password, insecure)
+                viewModel.saveServer(id, name, url, username, password, insecure, alerts)
             },
         )
     }
@@ -2053,6 +2055,7 @@ private fun ServersScreen(
     onEdit: (ServerProfile) -> Unit,
     onDelete: (String) -> Unit,
     onSwitch: (String) -> Unit,
+    onAlertsChange: (String, Boolean) -> Unit,
 ) {
     var pendingDelete by remember { mutableStateOf<ServerProfile?>(null) }
     LazyColumn(
@@ -2084,6 +2087,7 @@ private fun ServersScreen(
                 onEdit = { onEdit(server) },
                 onDelete = { pendingDelete = server },
                 onSwitch = { onSwitch(server.id) },
+                onAlertsChange = { enabled -> onAlertsChange(server.id, enabled) },
             )
         }
     }
@@ -2113,6 +2117,7 @@ private fun ServerCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onSwitch: () -> Unit,
+    onAlertsChange: (Boolean) -> Unit,
 ) {
     Card(
         shape = RoundedCornerShape(8.dp),
@@ -2138,7 +2143,19 @@ private fun ServerCard(
                 ConnectionStatusChip(server.lastStatus)
                 if (server.version.isNotBlank()) StatusPill(Icons.Default.Security, "v${server.version}")
                 if (server.allowInsecureTls) StatusPill(Icons.Default.Warning, "Self-signed TLS")
+                if (!server.alertsEnabled) StatusPill(Icons.Default.NotificationsOff, "Уведомления выкл.")
                 if (server.lastCheckedAt > 0) StatusPill(Icons.Default.History, timeLabel(server.lastCheckedAt))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Уведомления о проблемах", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        "Сервер недоступен или WDTT остановлен",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = server.alertsEnabled, onCheckedChange = onAlertsChange)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 FilledTonalButton(onClick = onSwitch, enabled = !active) {
@@ -2158,13 +2175,14 @@ private fun ServerCard(
 private fun ServerDialog(
     server: ServerProfile?,
     onDismiss: () -> Unit,
-    onSave: (String?, String, String, String, String, Boolean) -> Unit,
+    onSave: (String?, String, String, String, String, Boolean, Boolean) -> Unit,
 ) {
     var name by remember(server?.id) { mutableStateOf(server?.name.orEmpty()) }
     var url by remember(server?.id) { mutableStateOf(server?.baseUrl.orEmpty()) }
     var username by remember(server?.id) { mutableStateOf(server?.username.orEmpty()) }
     var password by remember(server?.id) { mutableStateOf("") }
     var insecure by remember(server?.id) { mutableStateOf(server?.allowInsecureTls ?: false) }
+    var alerts by remember(server?.id) { mutableStateOf(server?.alertsEnabled ?: true) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2185,10 +2203,21 @@ private fun ServerDialog(
                     Text("Self-signed TLS", modifier = Modifier.weight(1f))
                     Switch(checked = insecure, onCheckedChange = { insecure = it })
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Уведомления о проблемах")
+                        Text(
+                            "Недоступен сервер или остановлен WDTT",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = alerts, onCheckedChange = { alerts = it })
+                }
             }
         },
         confirmButton = {
-            Button(onClick = { onSave(server?.id, name, url, username, password, insecure) }) { Text("Сохранить") }
+            Button(onClick = { onSave(server?.id, name, url, username, password, insecure, alerts) }) { Text("Сохранить") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Отмена") }
