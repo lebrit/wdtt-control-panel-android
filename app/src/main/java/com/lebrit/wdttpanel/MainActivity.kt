@@ -2752,6 +2752,8 @@ private fun UserMiniIndicators(user: UserSummary, favorite: Boolean) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UserTrafficBreakdown(user: UserSummary) {
+    val showWdttCounter = user.trafficCurrentDownBytes != user.trafficTotalDownBytes ||
+        user.trafficCurrentUpBytes != user.trafficTotalUpBytes
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             TrafficPair(
@@ -2766,12 +2768,14 @@ private fun UserTrafficBreakdown(user: UserSummary) {
                 downBytes = user.trafficTotalDownBytes,
                 upBytes = user.trafficTotalUpBytes,
             )
-            TrafficPair(
-                title = "WDTT",
-                icon = Icons.Default.Storage,
-                downBytes = user.trafficCurrentDownBytes,
-                upBytes = user.trafficCurrentUpBytes,
-            )
+            if (showWdttCounter) {
+                TrafficPair(
+                    title = "Счётчик WDTT",
+                    icon = Icons.Default.Storage,
+                    downBytes = user.trafficCurrentDownBytes,
+                    upBytes = user.trafficCurrentUpBytes,
+                )
+            }
         }
     }
 }
