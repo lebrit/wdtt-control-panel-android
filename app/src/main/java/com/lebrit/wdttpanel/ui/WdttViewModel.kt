@@ -861,6 +861,7 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                     freedBytes = obj.long("freed_bytes"),
                     available = obj.bool("available", true),
                     detail = obj.text("detail"),
+                    error = obj.text("error"),
                     command = obj.text("command"),
                     files = obj.array("files").mapNotNull { file ->
                         val fileObj = file as? JsonObject ?: return@mapNotNull null
@@ -869,6 +870,10 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                             path = fileObj.text("path"),
                             bytes = fileObj.long("bytes"),
                             exists = fileObj.bool("exists"),
+                            cleared = fileObj.bool("cleared"),
+                            skipped = fileObj.bool("skipped"),
+                            error = fileObj.text("error"),
+                            warning = fileObj.text("warning"),
                         )
                     },
                 )

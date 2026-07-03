@@ -1551,10 +1551,25 @@ private fun cleanupTargetLabel(value: String): String =
 
 private fun cleanupItemSummary(item: com.lebrit.wdttpanel.model.CleanupItem): String =
     when (item.target) {
-        "service_logs" -> "${formatBytes(item.freedBytes)} · файлов: ${item.files.count { it.exists }}"
-        "package_cache" -> "${formatBytes(item.freedBytes)}${if (item.command.isNotBlank()) " · ${item.command}" else ""}"
-        "journal" -> if (item.available) item.detail.ifBlank { "Готово" } else item.detail.ifBlank { "Недоступно" }
-        "failed_units" -> if (item.available) "Готово" else "Недоступно"
+        "service_logs" -> {
+            val existing = item.files.count { it.exists }
+            val cleared = item.files.count { it.cleared }
+            val skipped = item.files.count { it.skipped || it.error.isNotBlank() }
+            val problem = item.files.firstOrNull { it.skipped || it.error.isNotBlank() }
+            buildList {
+                add(formatBytes(item.freedBytes))
+                add("файлов: $existing")
+                if (cleared > 0) add("очищено: $cleared")
+                if (skipped > 0) add("пропущено: $skipped")
+                if (item.error.isNotBlank()) add(item.error)
+                problem?.let {
+                    add("${it.name}: ${(it.error.ifBlank { it.warning }).ifBlank { "нет доступа" }}")
+                }
+            }.joinToString(" · ")
+        }
+        "package_cache" -> item.error.ifBlank { "${formatBytes(item.freedBytes)}${if (item.command.isNotBlank()) " · ${item.command}" else ""}" }
+        "journal" -> item.error.ifBlank { if (item.available) item.detail.ifBlank { "Готово" } else item.detail.ifBlank { "Недоступно" } }
+        "failed_units" -> item.error.ifBlank { if (item.available) "Готово" else "Недоступно" }
         else -> formatBytes(item.freedBytes)
     }
 
