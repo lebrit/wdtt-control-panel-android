@@ -1212,11 +1212,9 @@ private fun UserCard(
 
                 StatusExplanationCard(user = user, history = history)
 
+                UserTrafficBreakdown(user)
+
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StatusPill(Icons.Default.ArrowDownward, "Сегодня вниз ${formatBytes(user.trafficTodayDownBytes)}")
-                    StatusPill(Icons.Default.ArrowUpward, "вверх ${formatBytes(user.trafficTodayUpBytes)}")
-                    StatusPill(Icons.Default.Speed, "Всего ${formatBytes(user.totalBytes)}")
-                    StatusPill(Icons.Default.Storage, "WDTT ${formatBytes(user.currentBytes)}")
                     StatusPill(Icons.Default.History, "Срок ${expirationLabel(user.expiresAt)}")
                 }
 
@@ -2748,6 +2746,69 @@ private fun UserMiniIndicators(user: UserSummary, favorite: Boolean) {
         if (user.deactivated) MiniIndicator(Icons.Default.PowerSettingsNew, MaterialTheme.colorScheme.error, "Отключён")
         if (user.expired || user.needsAttention()) MiniIndicator(Icons.Default.Warning, MaterialTheme.colorScheme.error, "Требует внимания")
         MiniMetric(Icons.Default.Speed, formatBytes(user.totalBytes))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UserTrafficBreakdown(user: UserSummary) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            TrafficPair(
+                title = "Сегодня",
+                icon = Icons.Default.History,
+                downBytes = user.trafficTodayDownBytes,
+                upBytes = user.trafficTodayUpBytes,
+            )
+            TrafficPair(
+                title = "Всего",
+                icon = Icons.Default.Speed,
+                downBytes = user.trafficTotalDownBytes,
+                upBytes = user.trafficTotalUpBytes,
+            )
+            TrafficPair(
+                title = "WDTT",
+                icon = Icons.Default.Storage,
+                downBytes = user.trafficCurrentDownBytes,
+                upBytes = user.trafficCurrentUpBytes,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TrafficPair(title: String, icon: ImageVector, downBytes: Long, upBytes: Long) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                Text(title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TrafficValue(Icons.Default.ArrowDownward, formatBytes(downBytes), "Входящий")
+                TrafficValue(Icons.Default.ArrowUpward, formatBytes(upBytes), "Исходящий")
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrafficValue(icon: ImageVector, value: String, contentDescription: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Icon(
+            icon,
+            contentDescription = contentDescription,
+            modifier = Modifier.size(15.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(value, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
     }
 }
 
