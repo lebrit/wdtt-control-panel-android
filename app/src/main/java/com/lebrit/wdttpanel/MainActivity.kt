@@ -833,6 +833,7 @@ private fun UsersScreen(
                     UserFilter.Attention -> user.needsAttention()
                     UserFilter.Online -> user.activeNow
                     UserFilter.Bound -> user.bound
+                    UserFilter.Unbound -> !user.bound
                     UserFilter.Disabled -> user.deactivated
                     UserFilter.Expired -> user.expired
                     UserFilter.Expiring -> user.expiresAt in 1..(System.currentTimeMillis() / 1000 + 7 * 86400)
@@ -875,6 +876,16 @@ private fun UsersScreen(
                     Text("Создать")
                 }
             }
+        }
+        item {
+            UserQuickSlices(
+                users = users,
+                favoriteUsers = favoriteUsers,
+                filter = filter,
+                onFilter = { item ->
+                    filter = if (filter == item) UserFilter.All else item
+                },
+            )
         }
         item {
             UserControls(
@@ -1025,6 +1036,73 @@ private fun UsersScreen(
                 onBulkEdit(selectedUsers, vkHash, ports, days, changeExpiration, unlimited)
             },
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UserQuickSlices(
+    users: List<UserSummary>,
+    favoriteUsers: Set<String>,
+    filter: UserFilter,
+    onFilter: (UserFilter) -> Unit,
+) {
+    val nowSec = System.currentTimeMillis() / 1000L
+    val slices = listOf(
+        UserQuickSlice(UserFilter.Attention, "Внимание", users.count { it.needsAttention() }, Icons.Default.Warning),
+        UserQuickSlice(UserFilter.Online, "Онлайн", users.count { it.activeNow }, Icons.Default.Wifi),
+        UserQuickSlice(UserFilter.Favorites, "Избранные", users.count { it.password in favoriteUsers }, Icons.Default.Star),
+        UserQuickSlice(UserFilter.Expiring, "Истекают", users.count { it.expiresAt in 1..(nowSec + 7 * 86400L) }, Icons.Default.History),
+        UserQuickSlice(UserFilter.HeavyTraffic, "Трафик", users.count { it.totalBytes >= 1024L * 1024L * 1024L }, Icons.Default.Speed),
+        UserQuickSlice(UserFilter.Unbound, "Без устройства", users.count { !it.bound }, Icons.Default.LinkOff),
+    )
+    Card(
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.FilterList, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                Text("Быстрый обзор", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                slices.forEach { slice ->
+                    UserQuickSliceCard(
+                        slice = slice,
+                        selected = filter == slice.filter,
+                        onClick = { onFilter(slice.filter) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UserQuickSliceCard(
+    slice: UserQuickSlice,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val container = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+    val content = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(
+        modifier = Modifier
+            .width(126.dp)
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(8.dp),
+        color = container,
+        contentColor = content,
+        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)) else null,
+    ) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(slice.icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                Text(slice.label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Text(slice.count.toString(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 
@@ -1307,6 +1385,7 @@ private fun ProfilesScreen(
     var showImport by remember { mutableStateOf(false) }
     var qrProfile by remember { mutableStateOf<QwdttProfile?>(null) }
     var hashInput by remember { mutableStateOf("") }
+    var expandedProfiles by remember { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(state.activeServerId) {
         if (state.activeServer != null) onLoadHashes()
     }
@@ -1316,6 +1395,10 @@ private fun ProfilesScreen(
     val subscription = state.qwdttSubscription
     val profiles = (subscription?.profiles ?: localProfiles) + state.importedProfiles
     val userByPassword = state.users.associateBy { it.password }
+    LaunchedEffect(profiles) {
+        val existing = profiles.map { it.profileKey() }.toSet()
+        expandedProfiles = expandedProfiles.filter { it in existing }.toSet()
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1363,13 +1446,41 @@ private fun ProfilesScreen(
                 onImport = onImportHashes,
             )
         }
+        if (profiles.isNotEmpty()) {
+            item {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { expandedProfiles = profiles.map { it.profileKey() }.toSet() }) {
+                        Icon(Icons.Default.ExpandMore, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Развернуть")
+                    }
+                    OutlinedButton(
+                        onClick = { expandedProfiles = emptySet() },
+                        enabled = expandedProfiles.isNotEmpty(),
+                    ) {
+                        Icon(Icons.Default.ExpandLess, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Свернуть")
+                    }
+                }
+            }
+        }
         if (profiles.isEmpty()) {
             item { EmptyCard("Профилей пока нет") }
         }
-        items(profiles, key = { "${it.peer}|${it.password}|${it.hashes}" }) { profile ->
+        items(profiles, key = { it.profileKey() }) { profile ->
+            val key = profile.profileKey()
             QwdttProfileCard(
                 profile = profile,
                 user = userByPassword[profile.password],
+                expanded = key in expandedProfiles,
+                onToggleExpanded = {
+                    expandedProfiles = if (key in expandedProfiles) {
+                        expandedProfiles - key
+                    } else {
+                        expandedProfiles + key
+                    }
+                },
                 onExport = { format -> onExportProfile(profile, format) },
                 onQr = { qrProfile = profile },
                 onEditUser = onEditUser,
@@ -2006,6 +2117,8 @@ private fun HashLibraryRow(
 private fun QwdttProfileCard(
     profile: QwdttProfile,
     user: UserSummary?,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
     onExport: (String) -> Unit,
     onQr: () -> Unit,
     onEditUser: (UserSummary) -> Unit,
@@ -2016,27 +2129,42 @@ private fun QwdttProfileCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleExpanded),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Column(Modifier.weight(1f)) {
                     Text(profile.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(profile.peer, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
                 }
                 user?.let { UserStatusPill(it) }
+                IconButton(onClick = onToggleExpanded) {
+                    Icon(
+                        if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (expanded) "Свернуть" else "Развернуть",
+                    )
+                }
             }
-            FlowStatusRow {
-                StatusPill(Icons.Default.Tune, "${profile.workers} потоков")
-                StatusPill(Icons.Default.Storage, "порт ${profile.port}")
-                if (profile.hashes.isNotBlank()) CopyablePill(Icons.Default.Key, profile.hashes)
-                if (user != null) StatusPill(Icons.Default.Speed, formatBytes(user.totalBytes))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                FilledTonalButton(onClick = { onExport("qwdtt") }) { Text("qwdtt://") }
-                OutlinedButton(onClick = { onExport("wdtt") }) { Text("wdtt://") }
-                IconButton(onClick = { onExport("json") }) { Icon(Icons.Default.Article, contentDescription = "JSON") }
-                IconButton(onClick = onQr) { Icon(Icons.Default.Security, contentDescription = "QR") }
-                if (user != null) {
-                    IconButton(onClick = { onEditUser(user) }) {
-                        Icon(Icons.Default.Edit, contentDescription = "Редактировать пользователя")
+            if (expanded) {
+                HorizontalDivider()
+                FlowStatusRow {
+                    CopyablePill(Icons.Default.Dns, profile.peer)
+                    StatusPill(Icons.Default.Tune, "${profile.workers} потоков")
+                    StatusPill(Icons.Default.Storage, "порт ${profile.port}")
+                    if (profile.hashes.isNotBlank()) CopyablePill(Icons.Default.Key, profile.hashes)
+                    if (user != null) StatusPill(Icons.Default.Speed, formatBytes(user.totalBytes))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalButton(onClick = { onExport("qwdtt") }) { Text("qwdtt://") }
+                    OutlinedButton(onClick = { onExport("wdtt") }) { Text("wdtt://") }
+                    IconButton(onClick = { onExport("json") }) { Icon(Icons.Default.Article, contentDescription = "JSON") }
+                    IconButton(onClick = onQr) { Icon(Icons.Default.Security, contentDescription = "QR") }
+                    if (user != null) {
+                        IconButton(onClick = { onEditUser(user) }) {
+                            Icon(Icons.Default.Edit, contentDescription = "Редактировать пользователя")
+                        }
                     }
                 }
             }
@@ -3113,7 +3241,16 @@ private fun <T> DropdownSelector(
 
 private data class Metric(val label: String, val value: String, val icon: ImageVector)
 
+private data class UserQuickSlice(
+    val filter: UserFilter,
+    val label: String,
+    val count: Int,
+    val icon: ImageVector,
+)
+
 private data class LogSource(val value: String, val label: String)
+
+private fun QwdttProfile.profileKey(): String = "$peer|$password|$hashes|$source"
 
 private enum class UserFilter(val label: String) {
     All("Все"),
@@ -3121,6 +3258,7 @@ private enum class UserFilter(val label: String) {
     Attention("Внимание"),
     Online("Онлайн"),
     Bound("Привязанные"),
+    Unbound("Без устройства"),
     Disabled("Отключённые"),
     Expired("Истёкшие"),
     Expiring("Истекают"),
