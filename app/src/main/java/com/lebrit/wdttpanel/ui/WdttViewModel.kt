@@ -9,6 +9,9 @@ import com.lebrit.wdttpanel.data.ProfileTools
 import com.lebrit.wdttpanel.data.SecureServerStore
 import com.lebrit.wdttpanel.model.AppTab
 import com.lebrit.wdttpanel.model.AppUiState
+import com.lebrit.wdttpanel.model.CleanupFile
+import com.lebrit.wdttpanel.model.CleanupItem
+import com.lebrit.wdttpanel.model.CleanupResult
 import com.lebrit.wdttpanel.model.ConnectionStatus
 import com.lebrit.wdttpanel.model.GeneratedLinks
 import com.lebrit.wdttpanel.model.HashMode
@@ -115,6 +118,30 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                         error = error.message ?: "Не удалось обновить сервер",
                     )
                 }
+            }
+        }
+    }
+
+    fun refreshUsers() {
+        val profile = _state.value.activeServer ?: return
+        viewModelScope.launch {
+            val result = runCatching {
+                val startedAt = now()
+                val authed = ensureAuthenticated(profile)
+                val overview = parseOverview(api.overview(authed))
+                val users = parseUsers(api.users(authed))
+                val checked = authed.copy(lastStatus = ConnectionStatus.Online, lastCheckedAt = now(), lastLatencyMs = now() - startedAt)
+                replaceAndPersist(checked)
+                _state.update {
+                    it.copy(
+                        overview = overview,
+                        users = users,
+                        error = null,
+                    )
+                }
+            }
+            if (result.isFailure) {
+                markServer(profile.id, ConnectionStatus.Offline)
             }
         }
     }
@@ -261,6 +288,42 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
 
     fun testTelegramSettings() {
         postAction("telegram/test", JsonObject(emptyMap()), "Тестовое сообщение отправлено")
+    }
+
+    fun previewCleanup(keepDays: String, targets: List<String>) {
+        cleanupAction("cleanup/preview", keepDays, targets, "Оценка очистки готова")
+    }
+
+    fun applyCleanup(keepDays: String, targets: List<String>) {
+        cleanupAction("cleanup/apply", keepDays, targets, "Очистка завершена")
+    }
+
+    private fun cleanupAction(route: String, keepDays: String, targets: List<String>, success: String) {
+        if (targets.isEmpty()) {
+            _state.update { it.copy(error = "Выберите хотя бы один раздел очистки") }
+            return
+        }
+        val payload = buildJsonObject {
+            put("keep_days", keepDays.toIntOrNull()?.coerceIn(1, 365) ?: 14)
+            put("targets", JsonArray(targets.distinct().map { JsonPrimitive(it) }))
+        }
+        val profile = _state.value.activeServer ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = null) }
+            runCatching {
+                val authed = ensureAuthenticated(profile)
+                parseCleanupResult(api.post(authed, route, payload) as? JsonObject ?: JsonObject(emptyMap()))
+            }.onSuccess { cleanup ->
+                _state.update { it.copy(loading = false, cleanup = cleanup, message = success) }
+            }.onFailure { error ->
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        error = error.message ?: "Очистка не выполнена",
+                    )
+                }
+            }
+        }
     }
 
     fun importProfiles(raw: String) {
@@ -723,9 +786,18 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                 deactivated = obj.bool("is_deactivated"),
                 expired = obj.bool("expired"),
                 connected = obj.bool("connected"),
+                recentlyActive = obj.bool("recently_active"),
+                connectionState = obj.text("connection_state"),
                 lastHandshake = obj.long("last_handshake"),
                 lastUploadAt = obj.long("last_upload_at"),
                 lastDownloadAt = obj.long("last_download_at"),
+                lastSeenAt = obj.long("last_seen_at"),
+                trafficCurrentDownBytes = obj.long("traffic_current_down_bytes", obj.long("down_bytes")),
+                trafficCurrentUpBytes = obj.long("traffic_current_up_bytes", obj.long("up_bytes")),
+                trafficTodayDownBytes = obj.long("traffic_today_down_bytes"),
+                trafficTodayUpBytes = obj.long("traffic_today_up_bytes"),
+                trafficTotalDownBytes = obj.long("traffic_total_down_bytes", obj.long("down_bytes")),
+                trafficTotalUpBytes = obj.long("traffic_total_up_bytes", obj.long("up_bytes")),
             )
         }
 
@@ -775,6 +847,32 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
             botTokenSet = root.bool("bot_token_set"),
             botTokenHint = root.text("bot_token_hint"),
             serviceActive = root.bool("service_active"),
+        )
+
+    private fun parseCleanupResult(root: JsonObject): CleanupResult =
+        CleanupResult(
+            applied = root.bool("applied"),
+            keepDays = root.int("keep_days", 14),
+            estimatedFreedBytes = root.long("estimated_freed_bytes"),
+            items = root.array("items").mapNotNull { item ->
+                val obj = item as? JsonObject ?: return@mapNotNull null
+                CleanupItem(
+                    target = obj.text("target"),
+                    freedBytes = obj.long("freed_bytes"),
+                    available = obj.bool("available", true),
+                    detail = obj.text("detail"),
+                    command = obj.text("command"),
+                    files = obj.array("files").mapNotNull { file ->
+                        val fileObj = file as? JsonObject ?: return@mapNotNull null
+                        CleanupFile(
+                            name = fileObj.text("name"),
+                            path = fileObj.text("path"),
+                            bytes = fileObj.long("bytes"),
+                            exists = fileObj.bool("exists"),
+                        )
+                    },
+                )
+            },
         )
 
     private fun parseSubscription(root: JsonObject): QwdttSubscription =

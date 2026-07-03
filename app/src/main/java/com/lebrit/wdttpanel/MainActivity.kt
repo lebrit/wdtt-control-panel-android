@@ -128,6 +128,7 @@ import com.lebrit.wdttpanel.data.PanelSyncWorker
 import com.lebrit.wdttpanel.data.ProfileTools
 import com.lebrit.wdttpanel.model.AppTab
 import com.lebrit.wdttpanel.model.AppUiState
+import com.lebrit.wdttpanel.model.CleanupResult
 import com.lebrit.wdttpanel.model.ConnectionStatus
 import com.lebrit.wdttpanel.model.CreateUserMode
 import com.lebrit.wdttpanel.model.GeneratedLinks
@@ -142,6 +143,7 @@ import com.lebrit.wdttpanel.ui.WdttViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -158,6 +160,15 @@ class MainActivity : ComponentActivity() {
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 LaunchedEffect(launchImport) {
                     if (!launchImport.isNullOrBlank()) viewModel.importProfiles(launchImport)
+                }
+                LaunchedEffect(state.selectedTab, state.activeServerId) {
+                    if (state.selectedTab == AppTab.Users && state.activeServerId != null) {
+                        viewModel.refreshUsers()
+                        while (true) {
+                            delay(10_000)
+                            viewModel.refreshUsers()
+                        }
+                    }
                 }
                 WdttApp(state = state, viewModel = viewModel)
             }
@@ -313,6 +324,8 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
                     onTestTelegram = viewModel::testTelegramSettings,
                     onExportHashes = viewModel::exportVkHashes,
                     onImportHashes = viewModel::importVkHashes,
+                    onPreviewCleanup = viewModel::previewCleanup,
+                    onApplyCleanup = viewModel::applyCleanup,
                 )
                 state.selectedTab == AppTab.Logs -> LogsScreen(
                     lines = state.logs,
@@ -786,7 +799,7 @@ private fun UsersScreen(
             .filter { user ->
                 when (filter) {
                     UserFilter.All -> true
-                    UserFilter.Online -> user.connected
+                    UserFilter.Online -> user.activeNow
                     UserFilter.Bound -> user.bound
                     UserFilter.Disabled -> user.deactivated
                     UserFilter.Expired -> user.expired
@@ -815,7 +828,7 @@ private fun UsersScreen(
                 Column(Modifier.weight(1f)) {
                     Text("Пользователи", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "${users.count { it.connected }} онлайн · ${users.count { it.bound }} привязано · ${users.size} всего",
+                        "${users.count { it.activeNow }} активны · ${users.count { it.bound }} привязано · ${users.size} всего",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1093,16 +1106,12 @@ private fun UserCard(
                 if (user.deactivated) StatusPill(Icons.Default.PowerSettingsNew, "Отключён")
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                InlineMetric(Icons.Default.ArrowUpward, formatBytes(user.upBytes))
-                InlineMetric(Icons.Default.ArrowDownward, formatBytes(user.downBytes))
-                Text(
-                    "Срок: ${expirationLabel(user.expiresAt)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                StatusPill(Icons.Default.ArrowDownward, "Сегодня ↓ ${formatBytes(user.trafficTodayDownBytes)}")
+                StatusPill(Icons.Default.ArrowUpward, "↑ ${formatBytes(user.trafficTodayUpBytes)}")
+                StatusPill(Icons.Default.Speed, "Всего ${formatBytes(user.totalBytes)}")
+                StatusPill(Icons.Default.Storage, "WDTT ${formatBytes(user.currentBytes)}")
+                StatusPill(Icons.Default.History, "Срок ${expirationLabel(user.expiresAt)}")
             }
 
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1254,6 +1263,8 @@ private fun SettingsScreen(
     onTestTelegram: () -> Unit,
     onExportHashes: () -> Unit,
     onImportHashes: (String) -> Unit,
+    onPreviewCleanup: (String, List<String>) -> Unit,
+    onApplyCleanup: (String, List<String>) -> Unit,
 ) {
     LaunchedEffect(state.activeServerId) {
         if (state.activeServer != null) onLoadTelegram()
@@ -1286,6 +1297,13 @@ private fun SettingsScreen(
                 count = state.vkHashes.size,
                 onExport = onExportHashes,
                 onImport = onImportHashes,
+            )
+        }
+        item {
+            CleanupCard(
+                result = state.cleanup,
+                onPreview = onPreviewCleanup,
+                onApply = onApplyCleanup,
             )
         }
     }
@@ -1411,6 +1429,134 @@ private fun VkHashTransferCard(
         )
     }
 }
+
+@Composable
+private fun CleanupCard(
+    result: CleanupResult?,
+    onPreview: (String, List<String>) -> Unit,
+    onApply: (String, List<String>) -> Unit,
+) {
+    var keepDays by remember { mutableStateOf("14") }
+    var serviceLogs by remember { mutableStateOf(true) }
+    var journal by remember { mutableStateOf(true) }
+    var packageCache by remember { mutableStateOf(true) }
+    var failedUnits by remember { mutableStateOf(false) }
+    var confirmApply by remember { mutableStateOf(false) }
+    fun targets(): List<String> = buildList {
+        if (serviceLogs) add("service_logs")
+        if (journal) add("journal")
+        if (packageCache) add("package_cache")
+        if (failedUnits) add("failed_units")
+    }
+    Card(
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SectionTitle(Icons.Default.Delete, "Безопасная очистка")
+            Text(
+                "Журналы, systemd journal, кэш пакетов Ubuntu/Linux и failed-units. Пользователи, backup, сертификаты и настройки не затрагиваются.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = keepDays,
+                onValueChange = { keepDays = it.filter(Char::isDigit).take(3) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Хранить systemd journal, дней") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+            ToggleRow("Журналы служб панели", serviceLogs) { serviceLogs = it }
+            ToggleRow("Systemd journal", journal) { journal = it }
+            ToggleRow("Кэш пакетов Ubuntu/Linux", packageCache) { packageCache = it }
+            ToggleRow("Сбросить failed-units", failedUnits) { failedUnits = it }
+            FlowStatusRow {
+                OutlinedButton(onClick = { onPreview(keepDays, targets()) }) {
+                    Icon(Icons.Default.Search, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Оценить")
+                }
+                Button(onClick = { confirmApply = true }) {
+                    Icon(Icons.Default.Delete, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Очистить")
+                }
+            }
+            CleanupResultView(result)
+        }
+    }
+    if (confirmApply) {
+        AlertDialog(
+            onDismissRequest = { confirmApply = false },
+            title = { Text("Очистить сервер") },
+            text = { Text("Будут очищены только выбранные безопасные разделы. Пользователи, резервные копии, сертификаты и настройки останутся.") },
+            confirmButton = {
+                Button(onClick = {
+                    confirmApply = false
+                    onApply(keepDays, targets())
+                }) { Text("Очистить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmApply = false }) { Text("Отмена") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun CleanupResultView(result: CleanupResult?) {
+    if (result == null) {
+        Text(
+            "Сначала выполните оценку очистки.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowStatusRow {
+            StatusPill(Icons.Default.Storage, formatBytes(result.estimatedFreedBytes))
+            StatusPill(Icons.Default.History, "${result.keepDays} дней journal")
+            StatusPill(Icons.Default.CheckCircle, if (result.applied) "Очищено" else "Оценка")
+        }
+        result.items.forEach { item ->
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(cleanupTargetLabel(item.target), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        cleanupItemSummary(item),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun cleanupTargetLabel(value: String): String =
+    when (value) {
+        "service_logs" -> "Журналы служб"
+        "journal" -> "Systemd journal"
+        "package_cache" -> "Кэш пакетов"
+        "failed_units" -> "Failed-units"
+        else -> value
+    }
+
+private fun cleanupItemSummary(item: com.lebrit.wdttpanel.model.CleanupItem): String =
+    when (item.target) {
+        "service_logs" -> "${formatBytes(item.freedBytes)} · файлов: ${item.files.count { it.exists }}"
+        "package_cache" -> "${formatBytes(item.freedBytes)}${if (item.command.isNotBlank()) " · ${item.command}" else ""}"
+        "journal" -> if (item.available) item.detail.ifBlank { "Готово" } else item.detail.ifBlank { "Недоступно" }
+        "failed_units" -> if (item.available) "Готово" else "Недоступно"
+        else -> formatBytes(item.freedBytes)
+    }
 
 @Composable
 private fun SubscriptionCard(
@@ -2446,10 +2592,16 @@ private fun ConnectionStatusChip(status: ConnectionStatus) {
 private fun UserStatusPill(user: UserSummary) {
     val text = when {
         user.connected -> "Онлайн"
+        user.recentlyActive -> "Активен недавно"
         user.bound -> "Неактивен"
         else -> "Свободен"
     }
-    val icon = if (user.connected) Icons.Default.Wifi else Icons.Default.WifiOff
+    val icon = if (user.activeNow) Icons.Default.Wifi else Icons.Default.WifiOff
+    val tint = when {
+        user.connected -> Color(0xFF16A34A)
+        user.recentlyActive -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
     AssistChip(
         onClick = {},
         label = { Text(text) },
@@ -2458,7 +2610,7 @@ private fun UserStatusPill(user: UserSummary) {
                 icon,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
-                tint = if (user.connected) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = tint,
             )
         },
     )

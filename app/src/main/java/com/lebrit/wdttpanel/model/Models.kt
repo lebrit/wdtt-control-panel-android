@@ -66,9 +66,18 @@ data class UserSummary(
     val deactivated: Boolean,
     val expired: Boolean,
     val connected: Boolean = false,
+    val recentlyActive: Boolean = false,
+    val connectionState: String = "",
     val lastHandshake: Long = 0L,
     val lastUploadAt: Long = 0L,
     val lastDownloadAt: Long = 0L,
+    val lastSeenAt: Long = 0L,
+    val trafficCurrentDownBytes: Long = downBytes,
+    val trafficCurrentUpBytes: Long = upBytes,
+    val trafficTodayDownBytes: Long = 0L,
+    val trafficTodayUpBytes: Long = 0L,
+    val trafficTotalDownBytes: Long = downBytes,
+    val trafficTotalUpBytes: Long = upBytes,
 ) {
     val displayName: String
         get() = label.ifBlank { password }
@@ -76,11 +85,20 @@ data class UserSummary(
     val bound: Boolean
         get() = deviceId.isNotBlank()
 
+    val activeNow: Boolean
+        get() = connected || recentlyActive || connectionState == "online" || connectionState == "active"
+
+    val currentBytes: Long
+        get() = trafficCurrentDownBytes + trafficCurrentUpBytes
+
+    val todayBytes: Long
+        get() = trafficTodayDownBytes + trafficTodayUpBytes
+
     val totalBytes: Long
-        get() = downBytes + upBytes
+        get() = trafficTotalDownBytes + trafficTotalUpBytes
 
     val lastActivityAt: Long
-        get() = maxOf(lastHandshake, lastUploadAt, lastDownloadAt)
+        get() = maxOf(lastSeenAt, lastHandshake, lastUploadAt, lastDownloadAt)
 }
 
 data class QwdttProfile(
@@ -111,6 +129,29 @@ data class TelegramSettings(
     val botTokenSet: Boolean = false,
     val botTokenHint: String = "",
     val serviceActive: Boolean = false,
+)
+
+data class CleanupFile(
+    val name: String,
+    val path: String,
+    val bytes: Long,
+    val exists: Boolean,
+)
+
+data class CleanupItem(
+    val target: String,
+    val freedBytes: Long = 0L,
+    val available: Boolean = true,
+    val detail: String = "",
+    val command: String = "",
+    val files: List<CleanupFile> = emptyList(),
+)
+
+data class CleanupResult(
+    val applied: Boolean = false,
+    val keepDays: Int = 14,
+    val estimatedFreedBytes: Long = 0L,
+    val items: List<CleanupItem> = emptyList(),
 )
 
 data class ServiceUnitStatus(
@@ -169,6 +210,7 @@ data class AppUiState(
     val logsMeta: LogsMeta = LogsMeta(),
     val vkHashes: List<String> = emptyList(),
     val telegram: TelegramSettings = TelegramSettings(),
+    val cleanup: CleanupResult? = null,
     val qwdttSubscription: QwdttSubscription? = null,
     val importedProfiles: List<QwdttProfile> = emptyList(),
     val generatedLinks: GeneratedLinks? = null,
