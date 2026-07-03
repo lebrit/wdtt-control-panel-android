@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,6 +47,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
@@ -63,6 +66,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
@@ -139,6 +144,7 @@ import com.lebrit.wdttpanel.model.OverviewSummary
 import com.lebrit.wdttpanel.model.QwdttProfile
 import com.lebrit.wdttpanel.model.ServerProfile
 import com.lebrit.wdttpanel.model.UserBulkAction
+import com.lebrit.wdttpanel.model.UserHistoryPoint
 import com.lebrit.wdttpanel.model.UserSummary
 import com.lebrit.wdttpanel.ui.WdttViewModel
 import java.text.SimpleDateFormat
@@ -297,11 +303,14 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
                 state.selectedTab == AppTab.Users -> UsersScreen(
                     users = state.users,
                     savedHashes = state.vkHashes,
+                    favoriteUsers = state.favoriteUsers,
+                    userHistory = state.userHistory,
                     onCreate = { showCreateUser = true },
                     onDelete = viewModel::deleteUser,
                     onUnbind = viewModel::unbindUser,
                     onResetTraffic = viewModel::resetTraffic,
                     onSetEnabled = viewModel::setUserEnabled,
+                    onToggleFavorite = viewModel::toggleFavoriteUser,
                     onBulk = viewModel::bulkUserAction,
                     onBulkEdit = viewModel::updateUsersBulk,
                     onEdit = { editingUser = it },
@@ -768,15 +777,19 @@ private fun HealthPanel(overview: OverviewSummary?) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UsersScreen(
     users: List<UserSummary>,
     savedHashes: List<String>,
+    favoriteUsers: Set<String>,
+    userHistory: Map<String, List<UserHistoryPoint>>,
     onCreate: () -> Unit,
     onDelete: (UserSummary) -> Unit,
     onUnbind: (UserSummary) -> Unit,
     onResetTraffic: (UserSummary) -> Unit,
     onSetEnabled: (UserSummary, Boolean) -> Unit,
+    onToggleFavorite: (UserSummary) -> Unit,
     onBulk: (UserBulkAction, List<String>, String) -> Unit,
     onBulkEdit: (List<UserSummary>, String, String, String, Boolean, Boolean) -> Unit,
     onEdit: (UserSummary) -> Unit,
@@ -785,6 +798,7 @@ private fun UsersScreen(
     var filter by remember { mutableStateOf(UserFilter.All) }
     var sort by remember { mutableStateOf(UserSort.Name) }
     var selectedPasswords by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var expandedPasswords by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingDelete by remember { mutableStateOf<UserSummary?>(null) }
     var pendingBulk by remember { mutableStateOf<UserBulkAction?>(null) }
     var showBulkEdit by remember { mutableStateOf(false) }
@@ -793,14 +807,17 @@ private fun UsersScreen(
     LaunchedEffect(users) {
         val existing = users.map { it.password }.toSet()
         selectedPasswords = selectedPasswords.filter { it in existing }.toSet()
+        expandedPasswords = expandedPasswords.filter { it in existing }.toSet()
     }
 
-    val filteredUsers = remember(users, search, filter, sort) {
+    val filteredUsers = remember(users, search, filter, sort, favoriteUsers) {
         users
             .filter { it.matches(search) }
             .filter { user ->
                 when (filter) {
                     UserFilter.All -> true
+                    UserFilter.Favorites -> user.password in favoriteUsers
+                    UserFilter.Attention -> user.needsAttention()
                     UserFilter.Online -> user.activeNow
                     UserFilter.Bound -> user.bound
                     UserFilter.Disabled -> user.deactivated
@@ -811,12 +828,16 @@ private fun UsersScreen(
                 }
             }
             .let { list ->
-                when (sort) {
+                val sorted = when (sort) {
                     UserSort.Name -> list.sortedBy { it.displayName.lowercase() }
                     UserSort.Traffic -> list.sortedByDescending { it.totalBytes }
-                    UserSort.Status -> list.sortedWith(compareBy<UserSummary> { !it.connected }.thenBy { it.deactivated }.thenBy { it.displayName.lowercase() })
+                    UserSort.Status -> list.sortedWith(compareBy<UserSummary> { !it.activeNow }.thenBy { it.deactivated }.thenBy { it.displayName.lowercase() })
                     UserSort.Activity -> list.sortedWith(compareByDescending<UserSummary> { it.lastActivityAt }.thenBy { it.displayName.lowercase() })
                 }
+                sorted.sortedWith(
+                    compareByDescending<UserSummary> { it.password in favoriteUsers }
+                        .thenByDescending { it.needsAttention() },
+                )
             }
     }
 
@@ -830,7 +851,7 @@ private fun UsersScreen(
                 Column(Modifier.weight(1f)) {
                     Text("Пользователи", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "${users.count { it.activeNow }} активны · ${users.count { it.bound }} привязано · ${users.size} всего",
+                        "${users.count { it.activeNow }} активны · ${users.count { it.needsAttention() }} внимание · ${favoriteUsers.size} избранных",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -850,6 +871,8 @@ private fun UsersScreen(
                 onFilter = { filter = it },
                 sort = sort,
                 onSort = { sort = it },
+                shownCount = filteredUsers.size,
+                totalCount = users.size,
             )
         }
         if (selectedPasswords.isNotEmpty()) {
@@ -865,7 +888,7 @@ private fun UsersScreen(
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { selectedPasswords = filteredUsers.map { it.password }.toSet() },
                     enabled = filteredUsers.isNotEmpty(),
@@ -882,6 +905,22 @@ private fun UsersScreen(
                     Spacer(Modifier.width(8.dp))
                     Text("Снять")
                 }
+                OutlinedButton(
+                    onClick = { expandedPasswords = filteredUsers.map { it.password }.toSet() },
+                    enabled = filteredUsers.isNotEmpty(),
+                ) {
+                    Icon(Icons.Default.ExpandMore, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Развернуть")
+                }
+                OutlinedButton(
+                    onClick = { expandedPasswords = emptySet() },
+                    enabled = expandedPasswords.isNotEmpty(),
+                ) {
+                    Icon(Icons.Default.ExpandLess, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Свернуть")
+                }
             }
         }
         if (filteredUsers.isEmpty()) {
@@ -891,6 +930,9 @@ private fun UsersScreen(
             UserCard(
                 user = user,
                 selected = user.password in selectedPasswords,
+                expanded = user.password in expandedPasswords,
+                favorite = user.password in favoriteUsers,
+                history = userHistory[user.password].orEmpty(),
                 onSelected = { selected ->
                     selectedPasswords = if (selected) {
                         selectedPasswords + user.password
@@ -898,6 +940,14 @@ private fun UsersScreen(
                         selectedPasswords - user.password
                     }
                 },
+                onToggleExpanded = {
+                    expandedPasswords = if (user.password in expandedPasswords) {
+                        expandedPasswords - user.password
+                    } else {
+                        expandedPasswords + user.password
+                    }
+                },
+                onToggleFavorite = { onToggleFavorite(user) },
                 onDelete = { pendingDelete = user },
                 onUnbind = { onUnbind(user) },
                 onResetTraffic = { onResetTraffic(user) },
@@ -965,6 +1015,8 @@ private fun UserControls(
     onFilter: (UserFilter) -> Unit,
     sort: UserSort,
     onSort: (UserSort) -> Unit,
+    shownCount: Int,
+    totalCount: Int,
 ) {
     Card(
         shape = RoundedCornerShape(8.dp),
@@ -979,6 +1031,11 @@ private fun UserControls(
                 label = { Text("Поиск") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
+            )
+            Text(
+                "Показано $shownCount из $totalCount",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 UserFilter.entries.forEach { item ->
@@ -1065,7 +1122,12 @@ private fun BulkButton(icon: ImageVector, label: String, action: UserBulkAction,
 private fun UserCard(
     user: UserSummary,
     selected: Boolean,
+    expanded: Boolean,
+    favorite: Boolean,
+    history: List<UserHistoryPoint>,
     onSelected: (Boolean) -> Unit,
+    onToggleExpanded: () -> Unit,
+    onToggleFavorite: () -> Unit,
     onDelete: () -> Unit,
     onUnbind: () -> Unit,
     onResetTraffic: () -> Unit,
@@ -1080,72 +1142,117 @@ private fun UserCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleExpanded),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Checkbox(checked = selected, onCheckedChange = onSelected)
                 Column(Modifier.weight(1f)) {
                     Text(user.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        user.password,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    UserMiniIndicators(user = user, favorite = favorite)
                 }
-                FilledIconButton(onClick = {
-                    clipboard.setText(AnnotatedString(user.password))
-                    Toast.makeText(context, "Пароль скопирован", Toast.LENGTH_SHORT).show()
-                }) {
-                    Icon(Icons.Default.ContentCopy, contentDescription = "Скопировать пароль")
-                }
-            }
-
-            FlowStatusRow {
-                UserStatusPill(user)
-                if (user.bound) StatusPill(Icons.Default.Devices, "Привязан")
-                if (user.deviceIp.isNotBlank()) StatusPill(Icons.Default.Dns, user.deviceIp)
-                if (user.expired) StatusPill(Icons.Default.Warning, "Истёк")
-                if (user.deactivated) StatusPill(Icons.Default.PowerSettingsNew, "Отключён")
-            }
-
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                StatusPill(Icons.Default.ArrowDownward, "Сегодня ↓ ${formatBytes(user.trafficTodayDownBytes)}")
-                StatusPill(Icons.Default.ArrowUpward, "↑ ${formatBytes(user.trafficTodayUpBytes)}")
-                StatusPill(Icons.Default.Speed, "Всего ${formatBytes(user.totalBytes)}")
-                StatusPill(Icons.Default.Storage, "WDTT ${formatBytes(user.currentBytes)}")
-                StatusPill(Icons.Default.History, "Срок ${expirationLabel(user.expiresAt)}")
-            }
-
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (user.ports.isNotBlank()) CopyablePill(Icons.Default.Tune, user.ports)
-                if (user.vkHash.isNotBlank()) CopyablePill(Icons.Default.Key, user.vkHash)
-                StatusPill(Icons.Default.History, activityLabel(user.lastActivityAt))
-                if (user.lastHandshake > 0 && user.lastHandshake != user.lastActivityAt) {
-                    StatusPill(Icons.Default.Refresh, handshakeLabel(user.lastHandshake))
-                }
-            }
-
-            HorizontalDivider()
-
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { onSetEnabled(user.deactivated) }) {
+                IconButton(onClick = onToggleFavorite) {
                     Icon(
-                        Icons.Default.PowerSettingsNew,
-                        contentDescription = if (user.deactivated) "Включить" else "Отключить",
+                        if (favorite) Icons.Default.Star else Icons.Default.StarBorder,
+                        contentDescription = if (favorite) "Убрать из избранного" else "В избранное",
+                        tint = if (favorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconButton(onClick = onUnbind, enabled = user.bound) {
-                    Icon(Icons.Default.LinkOff, contentDescription = "Отвязать")
+                IconButton(onClick = onToggleExpanded) {
+                    Icon(
+                        if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (expanded) "Свернуть" else "Развернуть",
+                    )
                 }
-                IconButton(onClick = onResetTraffic) {
-                    Icon(Icons.Default.RestartAlt, contentDescription = "Сбросить трафик")
+            }
+
+            if (expanded) {
+                HorizontalDivider()
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Пароль", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                user.password,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        FilledIconButton(onClick = {
+                            clipboard.setText(AnnotatedString(user.password))
+                            Toast.makeText(context, "Пароль скопирован", Toast.LENGTH_SHORT).show()
+                        }) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Скопировать пароль")
+                        }
+                    }
                 }
-                IconButton(onClick = onEdit) {
-                    Icon(Icons.Default.Edit, contentDescription = "Редактировать")
+
+                FlowStatusRow {
+                    UserStatusPill(user)
+                    if (favorite) StatusPill(Icons.Default.Star, "Избранный")
+                    if (user.bound) StatusPill(Icons.Default.Devices, "Привязан")
+                    if (user.deviceIp.isNotBlank()) StatusPill(Icons.Default.Dns, user.deviceIp)
+                    if (user.expired) StatusPill(Icons.Default.Warning, "Истёк")
+                    if (user.deactivated) StatusPill(Icons.Default.PowerSettingsNew, "Отключён")
+                    user.attentionReason()?.let { StatusPill(Icons.Default.Warning, it) }
                 }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = MaterialTheme.colorScheme.error)
+
+                StatusExplanationCard(user = user, history = history)
+
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusPill(Icons.Default.ArrowDownward, "Сегодня вниз ${formatBytes(user.trafficTodayDownBytes)}")
+                    StatusPill(Icons.Default.ArrowUpward, "вверх ${formatBytes(user.trafficTodayUpBytes)}")
+                    StatusPill(Icons.Default.Speed, "Всего ${formatBytes(user.totalBytes)}")
+                    StatusPill(Icons.Default.Storage, "WDTT ${formatBytes(user.currentBytes)}")
+                    StatusPill(Icons.Default.History, "Срок ${expirationLabel(user.expiresAt)}")
+                }
+
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (user.ports.isNotBlank()) CopyablePill(Icons.Default.Tune, user.ports)
+                    if (user.vkHash.isNotBlank()) CopyablePill(Icons.Default.Key, user.vkHash)
+                    StatusPill(Icons.Default.History, activityLabel(user.lastActivityAt))
+                    if (user.lastHandshake > 0 && user.lastHandshake != user.lastActivityAt) {
+                        StatusPill(Icons.Default.Refresh, handshakeLabel(user.lastHandshake))
+                    }
+                }
+
+                UserHistoryPanel(history)
+
+                HorizontalDivider()
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { onSetEnabled(user.deactivated) }) {
+                        Icon(
+                            Icons.Default.PowerSettingsNew,
+                            contentDescription = if (user.deactivated) "Включить" else "Отключить",
+                        )
+                    }
+                    IconButton(onClick = onUnbind, enabled = user.bound) {
+                        Icon(Icons.Default.LinkOff, contentDescription = "Отвязать")
+                    }
+                    IconButton(onClick = onResetTraffic) {
+                        Icon(Icons.Default.RestartAlt, contentDescription = "Сбросить трафик")
+                    }
+                    IconButton(onClick = onEdit) {
+                        Icon(Icons.Default.Edit, contentDescription = "Редактировать")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
         }
@@ -2621,6 +2728,107 @@ private fun CopyablePill(icon: ImageVector, text: String) {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UserMiniIndicators(user: UserSummary, favorite: Boolean) {
+    val statusTint = when {
+        user.connected -> Color(0xFF16A34A)
+        user.recentlyActive -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        MiniIndicator(
+            icon = if (user.activeNow) Icons.Default.Wifi else Icons.Default.WifiOff,
+            tint = statusTint,
+            contentDescription = if (user.activeNow) "Активен" else "Не активен",
+        )
+        if (favorite) MiniIndicator(Icons.Default.Star, MaterialTheme.colorScheme.tertiary, "Избранный")
+        if (user.bound) MiniIndicator(Icons.Default.Devices, MaterialTheme.colorScheme.primary, "Устройство привязано")
+        if (user.vkHash.isNotBlank()) MiniIndicator(Icons.Default.Key, MaterialTheme.colorScheme.primary, "VK-хеш")
+        if (user.deactivated) MiniIndicator(Icons.Default.PowerSettingsNew, MaterialTheme.colorScheme.error, "Отключён")
+        if (user.expired || user.needsAttention()) MiniIndicator(Icons.Default.Warning, MaterialTheme.colorScheme.error, "Требует внимания")
+        MiniMetric(Icons.Default.Speed, formatBytes(user.totalBytes))
+    }
+}
+
+@Composable
+private fun MiniIndicator(icon: ImageVector, tint: Color, contentDescription: String) {
+    Surface(
+        shape = CircleShape,
+        color = tint.copy(alpha = 0.14f),
+        contentColor = tint,
+    ) {
+        Icon(
+            icon,
+            contentDescription = contentDescription,
+            modifier = Modifier
+                .padding(4.dp)
+                .size(14.dp),
+        )
+    }
+}
+
+@Composable
+private fun MiniMetric(icon: ImageVector, value: String) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.58f),
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(13.dp))
+            Text(value, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StatusExplanationCard(user: UserSummary, history: List<UserHistoryPoint>) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                statusExplanation(user, history),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                history.asReversed().firstOrNull { it.active }?.let {
+                    StatusPill(Icons.Default.Wifi, "Последний онлайн ${timeLabel(it.checkedAt)}")
+                }
+                val delta = historyTrafficDelta(history)
+                if (delta > 0L) {
+                    StatusPill(Icons.Default.Speed, "+${formatBytes(delta)} за историю")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UserHistoryPanel(history: List<UserHistoryPoint>) {
+    if (history.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionTitle(Icons.Default.History, "История")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            history.takeLast(6).asReversed().forEach { point ->
+                StatusPill(
+                    icon = if (point.active) Icons.Default.Wifi else Icons.Default.WifiOff,
+                    text = "${timeLabel(point.checkedAt)} · ${historyStatusLabel(point)} · ${formatBytes(point.totalBytes)}",
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun HealthPill(label: String, ok: Boolean) {
     AssistChip(
@@ -2723,6 +2931,8 @@ private data class LogSource(val value: String, val label: String)
 
 private enum class UserFilter(val label: String) {
     All("Все"),
+    Favorites("Избранные"),
+    Attention("Внимание"),
     Online("Онлайн"),
     Bound("Привязанные"),
     Disabled("Отключённые"),
@@ -2773,6 +2983,52 @@ private fun tabItems(): List<TabItem> = listOf(
     TabItem(AppTab.Logs, "Логи", Icons.Default.Terminal),
     TabItem(AppTab.Servers, "Серверы", Icons.Default.Storage),
 )
+
+private fun UserSummary.needsAttention(): Boolean =
+    attentionReason() != null
+
+private fun UserSummary.attentionReason(): String? {
+    val nowSec = System.currentTimeMillis() / 1000L
+    return when {
+        deactivated -> "Отключён"
+        expired -> "Срок истёк"
+        expiresAt in 1..(nowSec + 3L * 86400L) -> "Срок скоро"
+        bound && !activeNow && lastActivityAt == 0L -> "Нет активности"
+        bound && !activeNow && lastActivityAt < nowSec - 86400L -> "Давно не активен"
+        else -> null
+    }
+}
+
+private fun statusExplanation(user: UserSummary, history: List<UserHistoryPoint>): String {
+    val lastActive = history.asReversed().firstOrNull { it.active }
+    val lastActiveSuffix = lastActive?.let { " Последний онлайн: ${timeLabel(it.checkedAt)}." }.orEmpty()
+    return when {
+        user.deactivated -> "Пользователь отключён в панели, поэтому подключение не должно работать.$lastActiveSuffix"
+        user.expired -> "Срок действия истёк, подключение может быть заблокировано.$lastActiveSuffix"
+        user.connected -> "Панель сейчас видит активное подключение пользователя."
+        user.recentlyActive -> "Пользователь был активен недавно; статус может обновляться с небольшой задержкой."
+        user.bound && user.lastActivityAt > 0L -> "Устройство привязано, но свежего сигнала сейчас нет. Последняя активность: ${dateLabel(user.lastActivityAt)}.$lastActiveSuffix"
+        user.bound -> "Устройство привязано, но приложение пока не видит свежей активности.$lastActiveSuffix"
+        else -> "Устройство ещё не привязано к этому пользователю."
+    }
+}
+
+private fun historyStatusLabel(point: UserHistoryPoint): String =
+    when {
+        point.connected -> "онлайн"
+        point.recentlyActive -> "недавно"
+        point.deactivated -> "отключён"
+        point.expired -> "истёк"
+        point.bound -> "офлайн"
+        else -> "свободен"
+    }
+
+private fun historyTrafficDelta(history: List<UserHistoryPoint>): Long {
+    if (history.size < 2) return 0L
+    val first = history.first()
+    val last = history.last()
+    return (last.totalBytes - first.totalBytes).coerceAtLeast(0L)
+}
 
 private fun UserSummary.matches(query: String): Boolean {
     val normalized = query.trim()

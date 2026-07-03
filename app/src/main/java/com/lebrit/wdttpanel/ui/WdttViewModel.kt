@@ -24,6 +24,7 @@ import com.lebrit.wdttpanel.model.ServiceUnitStatus
 import com.lebrit.wdttpanel.model.StoredState
 import com.lebrit.wdttpanel.model.TelegramSettings
 import com.lebrit.wdttpanel.model.UserBulkAction
+import com.lebrit.wdttpanel.model.UserHistoryPoint
 import com.lebrit.wdttpanel.model.UserSummary
 import java.net.URI
 import java.util.UUID
@@ -49,15 +50,22 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
     private val api = PanelApiClient()
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
+    private var favoriteUsersByServer: Map<String, Set<String>> = emptyMap()
+    private var userHistoryByServer: Map<String, List<UserHistoryPoint>> = emptyMap()
 
     init {
         viewModelScope.launch {
             val stored = store.load()
+            favoriteUsersByServer = stored.favoriteUsers.mapValues { it.value.toSet() }
+            userHistoryByServer = stored.userHistory
+            val activeId = stored.activeServerId ?: stored.servers.firstOrNull()?.id
             _state.update {
                 it.copy(
                     servers = stored.servers,
-                    activeServerId = stored.activeServerId ?: stored.servers.firstOrNull()?.id,
+                    activeServerId = activeId,
                     selectedTab = if (stored.servers.isEmpty()) AppTab.Servers else AppTab.Dashboard,
+                    favoriteUsers = favoritesFor(activeId),
+                    userHistory = historyFor(activeId),
                 )
             }
             refresh()
@@ -85,6 +93,7 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                 val authed = ensureAuthenticated(profile)
                 val overview = parseOverview(api.overview(authed))
                 val users = parseUsers(api.users(authed))
+                recordUserHistory(authed.id, users)
                 val logsRoot = api.logs(authed, source = _state.value.logsMeta.source)
                 val logs = parseLogs(logsRoot)
                 val logsMeta = parseLogsMeta(logsRoot)
@@ -100,6 +109,8 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                         loading = false,
                         overview = overview,
                         users = users,
+                        favoriteUsers = favoritesFor(checked.id),
+                        userHistory = historyFor(checked.id),
                         logs = logs,
                         logsMeta = logsMeta,
                         qwdttSubscription = subscription,
@@ -130,12 +141,15 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                 val authed = ensureAuthenticated(profile)
                 val overview = parseOverview(api.overview(authed))
                 val users = parseUsers(api.users(authed))
+                recordUserHistory(authed.id, users)
                 val checked = authed.copy(lastStatus = ConnectionStatus.Online, lastCheckedAt = now(), lastLatencyMs = now() - startedAt)
                 replaceAndPersist(checked)
                 _state.update {
                     it.copy(
                         overview = overview,
                         users = users,
+                        favoriteUsers = favoritesFor(checked.id),
+                        userHistory = historyFor(checked.id),
                         error = null,
                     )
                 }
@@ -437,6 +451,8 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                     selectedTab = AppTab.Dashboard,
                     overview = null,
                     users = emptyList(),
+                    favoriteUsers = favoritesFor(id),
+                    userHistory = historyFor(id),
                     logs = emptyList(),
                 )
             }
@@ -451,6 +467,8 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                 _state.value.activeServerId != id -> _state.value.activeServerId
                 else -> next.firstOrNull()?.id
             }
+            favoriteUsersByServer = favoriteUsersByServer - id
+            userHistoryByServer = userHistoryByServer - id
             persist(next, active)
             _state.update {
                 it.copy(
@@ -459,11 +477,30 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                     selectedTab = if (next.isEmpty()) AppTab.Servers else it.selectedTab,
                     overview = if (active == null) null else it.overview,
                     users = if (active == null) emptyList() else it.users,
+                    favoriteUsers = favoritesFor(active),
+                    userHistory = historyFor(active),
                     logs = if (active == null) emptyList() else it.logs,
                     message = "Сервер удалён",
                 )
             }
             if (active != null) refresh()
+        }
+    }
+
+    fun toggleFavoriteUser(user: UserSummary) {
+        val serverId = _state.value.activeServerId ?: return
+        viewModelScope.launch {
+            val current = favoritesFor(serverId)
+            val next = if (user.password in current) current - user.password else current + user.password
+            favoriteUsersByServer = favoriteUsersByServer + (serverId to next)
+            persist(_state.value.servers, _state.value.activeServerId)
+            _state.update {
+                it.copy(
+                    favoriteUsers = next,
+                    message = if (user.password in next) "Пользователь добавлен в избранное" else "Пользователь убран из избранного",
+                    error = null,
+                )
+            }
         }
     }
 
@@ -754,8 +791,55 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(servers = next) }
     }
 
+    private fun recordUserHistory(serverId: String, users: List<UserSummary>) {
+        val timestamp = now()
+        val currentPasswords = users.map { it.password }.toSet()
+        favoriteUsersByServer = favoriteUsersByServer + (serverId to favoritesFor(serverId).filter { it in currentPasswords }.toSet())
+        val previous = userHistoryByServer[serverId].orEmpty().filter { it.password in currentPasswords }
+        val next = users.flatMap { user ->
+            val history = previous.filter { it.password == user.password }
+            val snapshot = UserHistoryPoint(
+                password = user.password,
+                checkedAt = timestamp,
+                active = user.activeNow,
+                connected = user.connected,
+                recentlyActive = user.recentlyActive,
+                bound = user.bound,
+                deactivated = user.deactivated,
+                expired = user.expired,
+                totalBytes = user.totalBytes,
+                todayBytes = user.todayBytes,
+                lastActivityAt = user.lastActivityAt,
+            )
+            val last = history.lastOrNull()
+            val merged = if (last != null && timestamp - last.checkedAt < HISTORY_MIN_INTERVAL_MS) {
+                history.dropLast(1) + snapshot
+            } else {
+                history + snapshot
+            }
+            merged.takeLast(HISTORY_POINTS_PER_USER)
+        }
+        userHistoryByServer = userHistoryByServer + (serverId to next)
+    }
+
+    private fun favoritesFor(serverId: String?): Set<String> =
+        serverId?.let { favoriteUsersByServer[it] }.orEmpty()
+
+    private fun historyFor(serverId: String?): Map<String, List<UserHistoryPoint>> =
+        serverId
+            ?.let { userHistoryByServer[it] }
+            .orEmpty()
+            .groupBy { it.password }
+
     private suspend fun persist(servers: List<ServerProfile>, activeId: String?) {
-        store.save(StoredState(activeServerId = activeId, servers = servers))
+        store.save(
+            StoredState(
+                activeServerId = activeId,
+                servers = servers,
+                favoriteUsers = favoriteUsersByServer.mapValues { it.value.sorted() },
+                userHistory = userHistoryByServer,
+            ),
+        )
     }
 
     private fun passwordPayload(password: String): JsonObject =
@@ -940,6 +1024,11 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
         }
 
     private fun now(): Long = System.currentTimeMillis()
+
+    private companion object {
+        const val HISTORY_MIN_INTERVAL_MS = 60_000L
+        const val HISTORY_POINTS_PER_USER = 24
+    }
 }
 
 private fun QwdttProfile.qwdttKey(): String = "$peer|$password|$hashes"

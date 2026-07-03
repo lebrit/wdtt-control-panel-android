@@ -22,6 +22,8 @@ data class ServerProfile(
 data class StoredState(
     val activeServerId: String? = null,
     val servers: List<ServerProfile> = emptyList(),
+    val favoriteUsers: Map<String, List<String>> = emptyMap(),
+    val userHistory: Map<String, List<UserHistoryPoint>> = emptyMap(),
 )
 
 @Serializable
@@ -101,6 +103,21 @@ data class UserSummary(
     val lastActivityAt: Long
         get() = maxOf(lastSeenAt, lastHandshake, lastUploadAt, lastDownloadAt)
 }
+
+@Serializable
+data class UserHistoryPoint(
+    val password: String,
+    val checkedAt: Long,
+    val active: Boolean,
+    val connected: Boolean,
+    val recentlyActive: Boolean,
+    val bound: Boolean,
+    val deactivated: Boolean,
+    val expired: Boolean,
+    val totalBytes: Long,
+    val todayBytes: Long,
+    val lastActivityAt: Long,
+)
 
 data class QwdttProfile(
     val name: String,
@@ -216,6 +233,8 @@ data class AppUiState(
     val selectedTab: AppTab = AppTab.Servers,
     val overview: OverviewSummary? = null,
     val users: List<UserSummary> = emptyList(),
+    val favoriteUsers: Set<String> = emptySet(),
+    val userHistory: Map<String, List<UserHistoryPoint>> = emptyMap(),
     val logs: List<String> = emptyList(),
     val logsMeta: LogsMeta = LogsMeta(),
     val vkHashes: List<String> = emptyList(),
