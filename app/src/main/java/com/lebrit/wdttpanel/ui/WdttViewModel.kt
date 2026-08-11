@@ -368,6 +368,15 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
             }
     }
 
+    fun deleteImportedProfile(profile: QwdttProfile) {
+        _state.update { state ->
+            state.copy(
+                importedProfiles = state.importedProfiles.filterNot { it.qwdttKey() == profile.qwdttKey() },
+                message = "Импортированный профиль удалён",
+            )
+        }
+    }
+
     fun exportProfile(profile: QwdttProfile, format: String) {
         val value = when (format) {
             "wdtt" -> ProfileTools.wdttLink(profile)
@@ -637,25 +646,26 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
         postUserAction("users/update", payload, "Пользователь обновлён")
     }
 
-    fun renewUser(user: UserSummary, months: Int?, expiresAt: Long, trafficGib: String, comment: String) {
+    fun adjustUserPlan(
+        user: UserSummary,
+        expirationMode: String,
+        daysDelta: String,
+        expiresAt: Long,
+        trafficMode: String,
+        trafficGib: String,
+        comment: String,
+    ) {
         val payload = buildJsonObject {
             put("password", user.password)
             put("operation_id", UUID.randomUUID().toString())
-            if (months != null) put("months", months) else put("expires_at", expiresAt)
-            put("traffic_primary_gib", trafficGib.toIntOrNull() ?: 35)
+            put("expiration_mode", expirationMode)
+            put("traffic_mode", trafficMode)
+            if (expirationMode == "adjust_days") put("days_delta", daysDelta.toIntOrNull() ?: 0)
+            if (expirationMode == "set_date") put("expires_at", expiresAt)
+            if (trafficMode in setOf("add", "subtract", "set")) put("traffic_gib", trafficGib.toIntOrNull() ?: 0)
             put("comment", comment)
         }
-        postUserAction("users/renew", payload, "Срок и основной трафик обновлены")
-    }
-
-    fun addUserTraffic(user: UserSummary, gib: String, comment: String) {
-        val payload = buildJsonObject {
-            put("password", user.password)
-            put("operation_id", UUID.randomUUID().toString())
-            put("gib", gib.toIntOrNull() ?: 0)
-            put("comment", comment)
-        }
-        postUserAction("users/add-traffic", payload, "Дополнительный трафик добавлен")
+        postUserAction("users/adjust-plan", payload, "Срок и трафик обновлены")
     }
 
     fun updateUsersBulk(

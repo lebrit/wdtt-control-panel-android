@@ -164,7 +164,20 @@ private data class AccessPlanInput(
     val trafficUnlimited: Boolean = false,
 )
 
-private enum class QuotaMode { Renew, Extra }
+private enum class ExpirationChange(val apiValue: String, val label: String) {
+    Keep("keep", "Не менять"),
+    AdjustDays("adjust_days", "+/− дни"),
+    SetDate("set_date", "Дата"),
+    Unlimited("unlimited", "Без срока"),
+}
+
+private enum class TrafficChange(val apiValue: String, val label: String) {
+    Keep("keep", "Не менять"),
+    Add("add", "Добавить"),
+    Subtract("subtract", "Убавить"),
+    SetBalance("set", "Задать остаток"),
+    Unlimited("unlimited", "Безлимит"),
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -330,8 +343,7 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
                     onDelete = viewModel::deleteUser,
                     onUnbind = viewModel::unbindUser,
                     onResetTraffic = viewModel::resetTraffic,
-                    onRenew = viewModel::renewUser,
-                    onAddTraffic = viewModel::addUserTraffic,
+                    onAdjustPlan = viewModel::adjustUserPlan,
                     onSetEnabled = viewModel::setUserEnabled,
                     onToggleFavorite = viewModel::toggleFavoriteUser,
                     onBulk = viewModel::bulkUserAction,
@@ -350,6 +362,8 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
                     onExportHashes = viewModel::exportVkHashes,
                     onImportHashes = viewModel::importVkHashes,
                     onEditUser = { editingUser = it },
+                    onDeleteUser = viewModel::deleteUser,
+                    onDeleteImportedProfile = viewModel::deleteImportedProfile,
                 )
                 state.selectedTab == AppTab.Settings -> SettingsScreen(
                     state = state,
@@ -909,8 +923,7 @@ private fun UsersScreen(
     onDelete: (UserSummary) -> Unit,
     onUnbind: (UserSummary) -> Unit,
     onResetTraffic: (UserSummary) -> Unit,
-    onRenew: (UserSummary, Int?, Long, String, String) -> Unit,
-    onAddTraffic: (UserSummary, String, String) -> Unit,
+    onAdjustPlan: (UserSummary, String, String, Long, String, String, String) -> Unit,
     onSetEnabled: (UserSummary, Boolean) -> Unit,
     onToggleFavorite: (UserSummary) -> Unit,
     onBulk: (UserBulkAction, List<String>, String) -> Unit,
@@ -927,7 +940,7 @@ private fun UsersScreen(
     var pendingBulk by remember { mutableStateOf<UserBulkAction?>(null) }
     var qrProfile by remember { mutableStateOf<QwdttProfile?>(null) }
     var showBulkEdit by remember { mutableStateOf(false) }
-    var quotaRequest by remember { mutableStateOf<Pair<UserSummary, QuotaMode>?>(null) }
+    var planRequest by remember { mutableStateOf<UserSummary?>(null) }
     var bulkDays by remember { mutableStateOf("30") }
 
     LaunchedEffect(users) {
@@ -1089,8 +1102,7 @@ private fun UsersScreen(
                 onDelete = { pendingDelete = user },
                 onUnbind = { onUnbind(user) },
                 onResetTraffic = { onResetTraffic(user) },
-                onRenew = { quotaRequest = user to QuotaMode.Renew },
-                onAddTraffic = { quotaRequest = user to QuotaMode.Extra },
+                onManagePlan = { planRequest = user },
                 onSetEnabled = { enabled -> onSetEnabled(user, enabled) },
                 onEdit = { onEdit(user) },
                 onQr = { qrProfile = it },
@@ -1103,7 +1115,7 @@ private fun UsersScreen(
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text("Удалить пользователя") },
-            text = { Text(user.displayName) },
+            text = { Text("Будут удалены ${user.displayName}, его профиль подключения и привязка устройства. Это действие нельзя отменить.") },
             confirmButton = {
                 Button(onClick = {
                     pendingDelete = null
@@ -1152,18 +1164,13 @@ private fun UsersScreen(
             },
         )
     }
-    quotaRequest?.let { (user, mode) ->
-        QuotaDialog(
+    planRequest?.let { user ->
+        AccessManagementDialog(
             user = user,
-            mode = mode,
-            onDismiss = { quotaRequest = null },
-            onSaveRenew = { plan, comment ->
-                quotaRequest = null
-                onRenew(user, plan.months, plan.expiresAt, plan.trafficGib, comment)
-            },
-            onSaveExtra = { gib, comment ->
-                quotaRequest = null
-                onAddTraffic(user, gib, comment)
+            onDismiss = { planRequest = null },
+            onSave = { expirationMode, daysDelta, expiresAt, trafficMode, trafficGib, comment ->
+                planRequest = null
+                onAdjustPlan(user, expirationMode, daysDelta, expiresAt, trafficMode, trafficGib, comment)
             },
         )
     }
@@ -1362,8 +1369,7 @@ private fun UserCard(
     onDelete: () -> Unit,
     onUnbind: () -> Unit,
     onResetTraffic: () -> Unit,
-    onRenew: () -> Unit,
-    onAddTraffic: () -> Unit,
+    onManagePlan: () -> Unit,
     onSetEnabled: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onQr: (QwdttProfile) -> Unit,
@@ -1487,9 +1493,17 @@ private fun UserCard(
 
                 HorizontalDivider()
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onRenew) { Text("Продлить") }
-                    if (!user.trafficUnlimited) TextButton(onClick = onAddTraffic) { Text("+ трафик") }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = onManagePlan) {
+                        Icon(Icons.Default.Tune, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Срок и трафик")
+                    }
+                    OutlinedButton(onClick = onEdit) {
+                        Icon(Icons.Default.Edit, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Данные пользователя")
+                    }
                     if (user.personalUrl.isNotBlank()) {
                         TextButton(onClick = {
                             clipboard.setText(AnnotatedString(user.personalUrl))
@@ -1498,25 +1512,26 @@ private fun UserCard(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { onSetEnabled(user.deactivated) }) {
-                        Icon(
-                            Icons.Default.PowerSettingsNew,
-                            contentDescription = if (user.deactivated) "Включить" else "Отключить",
-                        )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = { onSetEnabled(user.deactivated) }) {
+                        Icon(Icons.Default.PowerSettingsNew, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (user.deactivated) "Включить" else "Отключить")
                     }
-                    IconButton(onClick = onUnbind, enabled = user.bound) {
-                        Icon(Icons.Default.LinkOff, contentDescription = "Отвязать")
+                    TextButton(onClick = onUnbind, enabled = user.bound) {
+                        Icon(Icons.Default.LinkOff, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Отвязать")
                     }
-                    IconButton(onClick = onResetTraffic) {
-                        Icon(Icons.Default.RestartAlt, contentDescription = "Сбросить трафик")
+                    TextButton(onClick = onResetTraffic) {
+                        Icon(Icons.Default.RestartAlt, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Сбросить счётчики")
                     }
-                    IconButton(onClick = onEdit) {
-                        Icon(Icons.Default.Edit, contentDescription = "Редактировать")
-                    }
-                    Spacer(Modifier.weight(1f))
-                    IconButton(onClick = onDelete) {
-                        Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = onDelete) {
+                        Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Удалить", color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -1536,6 +1551,8 @@ private fun ProfilesScreen(
     onExportHashes: () -> Unit,
     onImportHashes: (String) -> Unit,
     onEditUser: (UserSummary) -> Unit,
+    onDeleteUser: (UserSummary) -> Unit,
+    onDeleteImportedProfile: (QwdttProfile) -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
     var showImport by remember { mutableStateOf(false) }
@@ -1543,6 +1560,7 @@ private fun ProfilesScreen(
     var hashInput by remember { mutableStateOf("") }
     var profileSearch by remember { mutableStateOf("") }
     var expandedProfiles by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingDelete by remember { mutableStateOf<QwdttProfile?>(null) }
     LaunchedEffect(state.activeServerId) {
         if (state.activeServer != null) onLoadHashes()
     }
@@ -1640,6 +1658,11 @@ private fun ProfilesScreen(
                 onExport = { format -> onExportProfile(profile, format) },
                 onQr = { qrProfile = profile },
                 onEditUser = onEditUser,
+                onDelete = if (userByPassword[profile.password] != null || profile.source == "import") {
+                    { pendingDelete = profile }
+                } else {
+                    null
+                },
             )
         }
     }
@@ -1658,6 +1681,29 @@ private fun ProfilesScreen(
         QrDialog(
             profile = profile,
             onDismiss = { qrProfile = null },
+        )
+    }
+    pendingDelete?.let { profile ->
+        val user = userByPassword[profile.password]
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text(if (user != null) "Удалить профиль и пользователя?" else "Удалить импортированный профиль?") },
+            text = {
+                Text(
+                    if (user != null) {
+                        "Профиль ${profile.name} создаётся из пользователя ${user.displayName}. Будут удалены пользователь, его профиль и привязка устройства."
+                    } else {
+                        "Профиль ${profile.name} будет удалён только из приложения."
+                    },
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    pendingDelete = null
+                    if (user != null) onDeleteUser(user) else onDeleteImportedProfile(profile)
+                }) { Text("Удалить") }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Отмена") } },
         )
     }
 }
@@ -2327,6 +2373,7 @@ private fun QwdttProfileCard(
     onExport: (String) -> Unit,
     onQr: () -> Unit,
     onEditUser: (UserSummary) -> Unit,
+    onDelete: (() -> Unit)?,
 ) {
     Card(
         shape = RoundedCornerShape(8.dp),
@@ -2361,14 +2408,23 @@ private fun QwdttProfileCard(
                     if (profile.hashes.isNotBlank()) CopyablePill(Icons.Default.Key, profile.hashes)
                     if (user != null) StatusPill(Icons.Default.Speed, formatBytes(user.totalBytes))
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilledTonalButton(onClick = { onExport("qwdtt") }) { Text("qwdtt://") }
                     OutlinedButton(onClick = { onExport("wdtt") }) { Text("wdtt://") }
                     IconButton(onClick = { onExport("json") }) { Icon(Icons.Default.Article, contentDescription = "JSON") }
                     IconButton(onClick = onQr) { Icon(Icons.Default.Security, contentDescription = "QR") }
                     if (user != null) {
-                        IconButton(onClick = { onEditUser(user) }) {
-                            Icon(Icons.Default.Edit, contentDescription = "Редактировать пользователя")
+                        OutlinedButton(onClick = { onEditUser(user) }) {
+                            Icon(Icons.Default.Edit, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Пользователь")
+                        }
+                    }
+                    if (onDelete != null) {
+                        TextButton(onClick = onDelete) {
+                            Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Удалить профиль", color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -3046,58 +3102,171 @@ private fun AccessPlanFields(
     if (allowTrafficUnlimited) ToggleRow("Без ограничения трафика", plan.trafficUnlimited) { onPlan(plan.copy(trafficUnlimited = it)) }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun QuotaDialog(
+private fun AccessManagementDialog(
     user: UserSummary,
-    mode: QuotaMode,
     onDismiss: () -> Unit,
-    onSaveRenew: (AccessPlanInput, String) -> Unit,
-    onSaveExtra: (String, String) -> Unit,
+    onSave: (String, String, Long, String, String, String) -> Unit,
 ) {
+    val context = LocalContext.current
     val now = System.currentTimeMillis() / 1000L
-    val base = maxOf(now, user.expiresAt)
-    var plan by remember(user.password) {
-        mutableStateOf(AccessPlanInput(months = 1, expiresAt = calendarMonthsFrom(1, base), trafficGib = "35"))
-    }
-    var extraGib by remember(user.password) { mutableStateOf("10") }
+    var expirationMode by remember(user.password) { mutableStateOf(ExpirationChange.Keep) }
+    var daysDelta by remember(user.password) { mutableStateOf("7") }
+    var expiresAt by remember(user.password) { mutableStateOf(maxOf(now, user.expiresAt)) }
+    var trafficMode by remember(user.password) { mutableStateOf(TrafficChange.Keep) }
+    var trafficGib by remember(user.password) { mutableStateOf("10") }
     var comment by remember(user.password) { mutableStateOf("") }
+    val parsedDays = daysDelta.toIntOrNull()
+    val parsedTraffic = trafficGib.toIntOrNull()
+    val trafficNeedsValue = trafficMode in setOf(TrafficChange.Add, TrafficChange.Subtract, TrafficChange.SetBalance)
+    val canSave = (expirationMode != ExpirationChange.Keep || trafficMode != TrafficChange.Keep) &&
+        (expirationMode != ExpirationChange.AdjustDays || parsedDays != null && parsedDays != 0 && parsedDays in -3650..3650) &&
+        (expirationMode != ExpirationChange.SetDate || expiresAt > now) &&
+        (!trafficNeedsValue || parsedTraffic != null && parsedTraffic in 0..10240) &&
+        (trafficMode !in setOf(TrafficChange.Add, TrafficChange.Subtract) || (parsedTraffic ?: 0) > 0) &&
+        (trafficMode != TrafficChange.Subtract || (parsedTraffic ?: 0) * 1024L * 1024L * 1024L <= user.trafficRemainingBytes)
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (mode == QuotaMode.Renew) "Продлить ${user.displayName}" else "Добавить трафик") },
+        title = { Text("Срок и трафик: ${user.displayName}") },
         text = {
             Column(
-                modifier = Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.heightIn(max = 620.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (mode == QuotaMode.Renew) {
-                    AccessPlanFields(
-                        plan = plan,
-                        onPlan = { plan = it },
-                        baseEpoch = base,
-                        allowUnlimited = false,
-                        allowTrafficUnlimited = false,
-                    )
-                    Text(
-                        "Активный основной остаток сохранится. После истечения сохранится только дополнительный трафик.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Сейчас", fontWeight = FontWeight.SemiBold)
+                        Text("Срок: ${expirationLabel(user.expiresAt)}", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            "Остаток: ${if (user.trafficUnlimited) "безлимит" else formatBytes(user.trafficRemainingBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+
+                Text("Изменить срок", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    ExpirationChange.entries.forEach { option ->
+                        FilterChip(
+                            selected = expirationMode == option,
+                            onClick = { expirationMode = option },
+                            label = { Text(option.label) },
+                        )
+                    }
+                }
+                if (expirationMode == ExpirationChange.AdjustDays) {
                     OutlinedTextField(
-                        value = extraGib,
-                        onValueChange = { extraGib = it },
-                        label = { Text("Дополнительный трафик, ГиБ") },
+                        value = daysDelta,
+                        onValueChange = { daysDelta = it.filter { ch -> ch.isDigit() || ch == '-' || ch == '+' } },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Дней: плюс или минус") },
+                        supportingText = { Text("Например: 30 добавит дни, −7 уменьшит срок") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        listOf(-30, -7, 7, 30, 90).forEach { days ->
+                            AssistChip(onClick = { daysDelta = days.toString() }, label = { Text(if (days > 0) "+$days" else "$days") })
+                        }
+                    }
+                }
+                if (expirationMode == ExpirationChange.SetDate) {
+                    OutlinedButton(
+                        onClick = {
+                            val initial = Calendar.getInstance().apply { timeInMillis = expiresAt * 1000L }
+                            DatePickerDialog(
+                                context,
+                                { _, year, month, day ->
+                                    expiresAt = Calendar.getInstance().apply {
+                                        set(year, month, day, 23, 59, 59)
+                                        set(Calendar.MILLISECOND, 0)
+                                    }.timeInMillis / 1000L
+                                },
+                                initial.get(Calendar.YEAR),
+                                initial.get(Calendar.MONTH),
+                                initial.get(Calendar.DAY_OF_MONTH),
+                            ).apply { datePicker.minDate = System.currentTimeMillis() }.show()
+                        },
+                    ) {
+                        Icon(Icons.Default.History, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Дата окончания: ${formatDateOnly(expiresAt)}")
+                    }
+                }
+
+                HorizontalDivider()
+                Text("Изменить остаток трафика", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    TrafficChange.entries.forEach { option ->
+                        FilterChip(
+                            selected = trafficMode == option,
+                            onClick = { trafficMode = option },
+                            label = { Text(option.label) },
+                        )
+                    }
+                }
+                if (trafficNeedsValue) {
+                    OutlinedTextField(
+                        value = trafficGib,
+                        onValueChange = { trafficGib = it.filter(Char::isDigit) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = {
+                            Text(if (trafficMode == TrafficChange.SetBalance) "Новый остаток, ГиБ" else "Объём, ГиБ")
+                        },
+                        supportingText = {
+                            if (trafficMode == TrafficChange.Subtract) Text("Нельзя убрать больше текущего остатка")
+                        },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        listOf(5, 10, 35, 100).forEach { gib ->
+                            AssistChip(onClick = { trafficGib = gib.toString() }, label = { Text("$gib ГиБ") })
+                        }
+                    }
                 }
-                OutlinedTextField(value = comment, onValueChange = { comment = it.take(200) }, label = { Text("Комментарий") }, singleLine = true)
+                if (trafficMode == TrafficChange.SetBalance) {
+                    Text(
+                        "Задаётся именно новый оставшийся объём, без изменения уже учтённой статистики.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (trafficMode == TrafficChange.Subtract || expirationMode == ExpirationChange.AdjustDays && (parsedDays ?: 0) < 0) {
+                    Text(
+                        "Проверьте уменьшение перед сохранением — действие сразу применится к пользователю.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                OutlinedTextField(
+                    value = comment,
+                    onValueChange = { comment = it.take(200) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Комментарий, необязательно") },
+                    singleLine = true,
+                )
             }
         },
         confirmButton = {
-            Button(onClick = { if (mode == QuotaMode.Renew) onSaveRenew(plan, comment) else onSaveExtra(extraGib, comment) }) {
-                Text("Сохранить")
-            }
+            Button(
+                onClick = {
+                    onSave(
+                        expirationMode.apiValue,
+                        daysDelta,
+                        expiresAt,
+                        trafficMode.apiValue,
+                        trafficGib,
+                        comment,
+                    )
+                },
+                enabled = canSave,
+            ) { Text("Применить") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
     )
