@@ -89,6 +89,15 @@ data class UserSummary(
     val trafficTodayUpBytes: Long = 0L,
     val trafficTotalDownBytes: Long = downBytes,
     val trafficTotalUpBytes: Long = upBytes,
+    val trafficManaged: Boolean = false,
+    val trafficUnlimited: Boolean = true,
+    val trafficQuotaUsedBytes: Long = 0L,
+    val trafficRemainingBytes: Long = 0L,
+    val trafficLimitBytes: Long = 0L,
+    val trafficPrimaryRemainingBytes: Long = 0L,
+    val trafficExtraRemainingBytes: Long = 0L,
+    val quotaExhausted: Boolean = false,
+    val personalUrl: String = "",
 ) {
     val displayName: String
         get() = label.ifBlank { password }
@@ -110,6 +119,9 @@ data class UserSummary(
 
     val lastActivityAt: Long
         get() = maxOf(lastSeenAt, lastHandshake, lastUploadAt, lastDownloadAt)
+
+    val quotaPercent: Int
+        get() = if (trafficLimitBytes <= 0L) 0 else ((trafficQuotaUsedBytes * 100L) / trafficLimitBytes).coerceIn(0L, 100L).toInt()
 }
 
 @Serializable

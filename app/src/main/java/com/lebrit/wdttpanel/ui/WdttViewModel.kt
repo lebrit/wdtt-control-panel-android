@@ -534,8 +534,11 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
         password: String,
         vkHash: String,
         ports: String,
-        days: String,
+        months: Int?,
+        expiresAt: Long,
         unlimited: Boolean,
+        trafficGib: String,
+        trafficUnlimited: Boolean,
         disabled: Boolean,
     ) {
         val payload = buildJsonObject {
@@ -548,9 +551,13 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
             put("is_deactivated", disabled)
             if (unlimited) {
                 put("unlimited", true)
+            } else if (months != null) {
+                put("months", months)
             } else {
-                put("days", days.toIntOrNull() ?: 30)
+                put("expires_at", expiresAt)
             }
+            put("traffic_primary_gib", trafficGib.toIntOrNull() ?: 35)
+            put("traffic_unlimited", trafficUnlimited)
         }
         postAction("users/create", payload, "Пользователь создан") { result, profile ->
             val user = result as? JsonObject ?: return@postAction
@@ -576,8 +583,11 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
         hashMode: HashMode,
         labelPrefix: String,
         ports: String,
-        days: String,
+        months: Int?,
+        expiresAt: Long,
         unlimited: Boolean,
+        trafficGib: String,
+        trafficUnlimited: Boolean,
         disabled: Boolean,
     ) {
         val payload = buildJsonObject {
@@ -589,9 +599,13 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
             put("is_deactivated", disabled)
             if (unlimited) {
                 put("unlimited", true)
+            } else if (months != null) {
+                put("months", months)
             } else {
-                put("days", days.toIntOrNull() ?: 30)
+                put("expires_at", expiresAt)
             }
+            put("traffic_primary_gib", trafficGib.toIntOrNull() ?: 35)
+            put("traffic_unlimited", trafficUnlimited)
         }
         postAction("users/create-bulk", payload, "Пользователи созданы") { result, profile ->
             val root = result as? JsonObject ?: return@postAction
@@ -610,8 +624,6 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
         password: String,
         vkHash: String,
         ports: String,
-        days: String,
-        unlimited: Boolean,
         disabled: Boolean,
     ) {
         val payload = buildJsonObject {
@@ -621,13 +633,29 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
             put("vk_hash", vkHash)
             put("ports", ports.ifBlank { "56000,56001,9000" })
             put("is_deactivated", disabled)
-            if (unlimited) {
-                put("unlimited", true)
-            } else {
-                put("days", days.toIntOrNull() ?: 30)
-            }
         }
         postUserAction("users/update", payload, "Пользователь обновлён")
+    }
+
+    fun renewUser(user: UserSummary, months: Int?, expiresAt: Long, trafficGib: String, comment: String) {
+        val payload = buildJsonObject {
+            put("password", user.password)
+            put("operation_id", UUID.randomUUID().toString())
+            if (months != null) put("months", months) else put("expires_at", expiresAt)
+            put("traffic_primary_gib", trafficGib.toIntOrNull() ?: 35)
+            put("comment", comment)
+        }
+        postUserAction("users/renew", payload, "Срок и основной трафик обновлены")
+    }
+
+    fun addUserTraffic(user: UserSummary, gib: String, comment: String) {
+        val payload = buildJsonObject {
+            put("password", user.password)
+            put("operation_id", UUID.randomUUID().toString())
+            put("gib", gib.toIntOrNull() ?: 0)
+            put("comment", comment)
+        }
+        postUserAction("users/add-traffic", payload, "Дополнительный трафик добавлен")
     }
 
     fun updateUsersBulk(
@@ -910,6 +938,15 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                 trafficTodayUpBytes = obj.long("traffic_today_up_bytes"),
                 trafficTotalDownBytes = obj.long("traffic_total_down_bytes", obj.long("down_bytes")),
                 trafficTotalUpBytes = obj.long("traffic_total_up_bytes", obj.long("up_bytes")),
+                trafficManaged = obj.bool("traffic_managed"),
+                trafficUnlimited = obj.bool("traffic_unlimited", true),
+                trafficQuotaUsedBytes = obj.long("traffic_quota_used_bytes"),
+                trafficRemainingBytes = obj.long("traffic_remaining_bytes"),
+                trafficLimitBytes = obj.long("traffic_limit_bytes"),
+                trafficPrimaryRemainingBytes = obj.long("traffic_primary_remaining_bytes"),
+                trafficExtraRemainingBytes = obj.long("traffic_extra_remaining_bytes"),
+                quotaExhausted = obj.bool("quota_exhausted"),
+                personalUrl = obj.text("personal_url"),
             )
         }
 

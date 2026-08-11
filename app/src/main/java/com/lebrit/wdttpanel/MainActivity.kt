@@ -1,6 +1,7 @@
 package com.lebrit.wdttpanel
 
 import android.Manifest
+import android.app.DatePickerDialog
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -150,9 +151,20 @@ import com.lebrit.wdttpanel.model.UserHistoryPoint
 import com.lebrit.wdttpanel.model.UserSummary
 import com.lebrit.wdttpanel.ui.WdttViewModel
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.delay
+
+private data class AccessPlanInput(
+    val months: Int? = 1,
+    val expiresAt: Long = calendarMonthsFrom(1),
+    val unlimited: Boolean = false,
+    val trafficGib: String = "35",
+    val trafficUnlimited: Boolean = false,
+)
+
+private enum class QuotaMode { Renew, Extra }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -318,6 +330,8 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
                     onDelete = viewModel::deleteUser,
                     onUnbind = viewModel::unbindUser,
                     onResetTraffic = viewModel::resetTraffic,
+                    onRenew = viewModel::renewUser,
+                    onAddTraffic = viewModel::addUserTraffic,
                     onSetEnabled = viewModel::setUserEnabled,
                     onToggleFavorite = viewModel::toggleFavoriteUser,
                     onBulk = viewModel::bulkUserAction,
@@ -404,17 +418,17 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
         CreateUserDialog(
             savedHashes = state.vkHashes,
             onDismiss = { showCreateUser = false },
-            onCreateManual = { label, password, hash, ports, days, unlimited, disabled ->
+            onCreateManual = { label, password, hash, ports, plan, disabled ->
                 showCreateUser = false
-                viewModel.createUser(label, password, hash, ports, days, unlimited, disabled)
+                viewModel.createUser(label, password, hash, ports, plan.months, plan.expiresAt, plan.unlimited, plan.trafficGib, plan.trafficUnlimited, disabled)
             },
             onCreateAuto = { label ->
                 showCreateUser = false
                 viewModel.createAutoUser(label)
             },
-            onCreateBulk = { count, hash, hashMode, labelPrefix, ports, days, unlimited, disabled ->
+            onCreateBulk = { count, hash, hashMode, labelPrefix, ports, plan, disabled ->
                 showCreateUser = false
-                viewModel.createUsersBulk(count, hash, hashMode, labelPrefix, ports, days, unlimited, disabled)
+                viewModel.createUsersBulk(count, hash, hashMode, labelPrefix, ports, plan.months, plan.expiresAt, plan.unlimited, plan.trafficGib, plan.trafficUnlimited, disabled)
             },
         )
     }
@@ -423,9 +437,9 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
             user = user,
             savedHashes = state.vkHashes,
             onDismiss = { editingUser = null },
-            onSave = { label, password, hash, ports, days, unlimited, disabled ->
+            onSave = { label, password, hash, ports, disabled ->
                 editingUser = null
-                viewModel.updateUser(user, label, password, hash, ports, days, unlimited, disabled)
+                viewModel.updateUser(user, label, password, hash, ports, disabled)
             },
         )
     }
@@ -895,6 +909,8 @@ private fun UsersScreen(
     onDelete: (UserSummary) -> Unit,
     onUnbind: (UserSummary) -> Unit,
     onResetTraffic: (UserSummary) -> Unit,
+    onRenew: (UserSummary, Int?, Long, String, String) -> Unit,
+    onAddTraffic: (UserSummary, String, String) -> Unit,
     onSetEnabled: (UserSummary, Boolean) -> Unit,
     onToggleFavorite: (UserSummary) -> Unit,
     onBulk: (UserBulkAction, List<String>, String) -> Unit,
@@ -911,6 +927,7 @@ private fun UsersScreen(
     var pendingBulk by remember { mutableStateOf<UserBulkAction?>(null) }
     var qrProfile by remember { mutableStateOf<QwdttProfile?>(null) }
     var showBulkEdit by remember { mutableStateOf(false) }
+    var quotaRequest by remember { mutableStateOf<Pair<UserSummary, QuotaMode>?>(null) }
     var bulkDays by remember { mutableStateOf("30") }
 
     LaunchedEffect(users) {
@@ -1072,6 +1089,8 @@ private fun UsersScreen(
                 onDelete = { pendingDelete = user },
                 onUnbind = { onUnbind(user) },
                 onResetTraffic = { onResetTraffic(user) },
+                onRenew = { quotaRequest = user to QuotaMode.Renew },
+                onAddTraffic = { quotaRequest = user to QuotaMode.Extra },
                 onSetEnabled = { enabled -> onSetEnabled(user, enabled) },
                 onEdit = { onEdit(user) },
                 onQr = { qrProfile = it },
@@ -1130,6 +1149,21 @@ private fun UsersScreen(
                 showBulkEdit = false
                 selectedPasswords = emptySet()
                 onBulkEdit(selectedUsers, vkHash, ports, days, changeExpiration, unlimited)
+            },
+        )
+    }
+    quotaRequest?.let { (user, mode) ->
+        QuotaDialog(
+            user = user,
+            mode = mode,
+            onDismiss = { quotaRequest = null },
+            onSaveRenew = { plan, comment ->
+                quotaRequest = null
+                onRenew(user, plan.months, plan.expiresAt, plan.trafficGib, comment)
+            },
+            onSaveExtra = { gib, comment ->
+                quotaRequest = null
+                onAddTraffic(user, gib, comment)
             },
         )
     }
@@ -1328,6 +1362,8 @@ private fun UserCard(
     onDelete: () -> Unit,
     onUnbind: () -> Unit,
     onResetTraffic: () -> Unit,
+    onRenew: () -> Unit,
+    onAddTraffic: () -> Unit,
     onSetEnabled: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onQr: (QwdttProfile) -> Unit,
@@ -1421,6 +1457,19 @@ private fun UserCard(
 
                 UserTrafficBreakdown(user)
 
+                if (user.trafficManaged && !user.trafficUnlimited) {
+                    LinearProgressIndicator(
+                        progress = { user.quotaPercent / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = if (user.quotaPercent >= 100) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        "Осталось ${formatBytes(user.trafficRemainingBytes)} из ${formatBytes(user.trafficLimitBytes)} · ${user.quotaPercent}% использовано",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (user.quotaPercent >= 80) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     StatusPill(Icons.Default.History, "Срок ${expirationLabel(user.expiresAt)}")
                 }
@@ -1437,6 +1486,17 @@ private fun UserCard(
                 UserHistoryPanel(history)
 
                 HorizontalDivider()
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onRenew) { Text("Продлить") }
+                    if (!user.trafficUnlimited) TextButton(onClick = onAddTraffic) { Text("+ трафик") }
+                    if (user.personalUrl.isNotBlank()) {
+                        TextButton(onClick = {
+                            clipboard.setText(AnnotatedString(user.personalUrl))
+                            Toast.makeText(context, "Личная ссылка скопирована", Toast.LENGTH_SHORT).show()
+                        }) { Text("Личная ссылка") }
+                    }
+                }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { onSetEnabled(user.deactivated) }) {
@@ -2694,17 +2754,16 @@ private fun ServerDialog(
 private fun CreateUserDialog(
     savedHashes: List<String>,
     onDismiss: () -> Unit,
-    onCreateManual: (String, String, String, String, String, Boolean, Boolean) -> Unit,
+    onCreateManual: (String, String, String, String, AccessPlanInput, Boolean) -> Unit,
     onCreateAuto: (String) -> Unit,
-    onCreateBulk: (Int, String, HashMode, String, String, String, Boolean, Boolean) -> Unit,
+    onCreateBulk: (Int, String, HashMode, String, String, AccessPlanInput, Boolean) -> Unit,
 ) {
     var mode by remember { mutableStateOf(CreateUserMode.Manual) }
     var label by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var vkHash by remember { mutableStateOf("") }
     var ports by remember { mutableStateOf("56000,56001,9000") }
-    var days by remember { mutableStateOf("30") }
-    var unlimited by remember { mutableStateOf(false) }
+    var plan by remember { mutableStateOf(AccessPlanInput()) }
     var disabled by remember { mutableStateOf(false) }
     var count by remember { mutableStateOf("2") }
     var hashMode by remember { mutableStateOf(HashMode.Shared) }
@@ -2739,13 +2798,10 @@ private fun CreateUserDialog(
                             savedHashes = savedHashes,
                             ports = ports,
                             onPorts = { ports = it },
-                            days = days,
-                            onDays = { days = it },
-                            unlimited = unlimited,
-                            onUnlimited = { unlimited = it },
                             disabled = disabled,
                             onDisabled = { disabled = it },
                         )
+                        AccessPlanFields(plan = plan, onPlan = { plan = it })
                     }
                     CreateUserMode.Auto -> {
                         OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text("Метка") }, singleLine = true)
@@ -2774,13 +2830,10 @@ private fun CreateUserDialog(
                             savedHashes = savedHashes,
                             ports = ports,
                             onPorts = { ports = it },
-                            days = days,
-                            onDays = { days = it },
-                            unlimited = unlimited,
-                            onUnlimited = { unlimited = it },
                             disabled = disabled,
                             onDisabled = { disabled = it },
                         )
+                        AccessPlanFields(plan = plan, onPlan = { plan = it })
                     }
                 }
             }
@@ -2789,7 +2842,7 @@ private fun CreateUserDialog(
             Button(
                 onClick = {
                     when (mode) {
-                        CreateUserMode.Manual -> onCreateManual(label, password, vkHash, ports, days, unlimited, disabled)
+                        CreateUserMode.Manual -> onCreateManual(label, password, vkHash, ports, plan, disabled)
                         CreateUserMode.Auto -> onCreateAuto(label)
                         CreateUserMode.Bulk -> onCreateBulk(
                             count.toIntOrNull() ?: 1,
@@ -2797,8 +2850,7 @@ private fun CreateUserDialog(
                             hashMode,
                             label,
                             ports,
-                            days,
-                            unlimited,
+                            plan,
                             disabled,
                         )
                     }
@@ -2817,14 +2869,12 @@ private fun EditUserDialog(
     user: UserSummary,
     savedHashes: List<String>,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, String, String, Boolean, Boolean) -> Unit,
+    onSave: (String, String, String, String, Boolean) -> Unit,
 ) {
     var label by remember(user.password) { mutableStateOf(user.label) }
     var password by remember(user.password) { mutableStateOf(user.password) }
     var vkHash by remember(user.password) { mutableStateOf(user.vkHash) }
     var ports by remember(user.password) { mutableStateOf(user.ports.ifBlank { "56000,56001,9000" }) }
-    var unlimited by remember(user.password) { mutableStateOf(user.expiresAt <= 0L) }
-    var days by remember(user.password) { mutableStateOf(daysUntilExpiration(user.expiresAt)) }
     var disabled by remember(user.password) { mutableStateOf(user.deactivated) }
 
     AlertDialog(
@@ -2845,10 +2895,6 @@ private fun EditUserDialog(
                     savedHashes = savedHashes,
                     ports = ports,
                     onPorts = { ports = it },
-                    days = days,
-                    onDays = { days = it },
-                    unlimited = unlimited,
-                    onUnlimited = { unlimited = it },
                     disabled = disabled,
                     onDisabled = { disabled = it },
                     disabledLabel = "Отключён",
@@ -2856,7 +2902,7 @@ private fun EditUserDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onSave(label, password, vkHash, ports, days, unlimited, disabled) }) {
+            Button(onClick = { onSave(label, password, vkHash, ports, disabled) }) {
                 Text("Сохранить")
             }
         },
@@ -2935,6 +2981,128 @@ private fun BulkEditUsersDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AccessPlanFields(
+    plan: AccessPlanInput,
+    onPlan: (AccessPlanInput) -> Unit,
+    baseEpoch: Long = System.currentTimeMillis() / 1000L,
+    allowUnlimited: Boolean = true,
+    allowTrafficUnlimited: Boolean = true,
+) {
+    val context = LocalContext.current
+    Text("Срок и трафик", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(1, 2, 3, 6, 12).forEach { months ->
+            FilterChip(
+                selected = plan.months == months,
+                onClick = {
+                    onPlan(
+                        plan.copy(
+                            months = months,
+                            expiresAt = calendarMonthsFrom(months, baseEpoch),
+                            unlimited = false,
+                            trafficGib = (35 * months).toString(),
+                        ),
+                    )
+                },
+                label = { Text("$months мес.") },
+            )
+        }
+    }
+    OutlinedButton(
+        onClick = {
+            val initial = Calendar.getInstance().apply { timeInMillis = plan.expiresAt.coerceAtLeast(baseEpoch) * 1000L }
+            DatePickerDialog(
+                context,
+                { _, year, month, day ->
+                    val selected = Calendar.getInstance().apply {
+                        set(year, month, day, 23, 59, 59)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    onPlan(plan.copy(months = null, expiresAt = selected.timeInMillis / 1000L, unlimited = false))
+                },
+                initial.get(Calendar.YEAR),
+                initial.get(Calendar.MONTH),
+                initial.get(Calendar.DAY_OF_MONTH),
+            ).apply { datePicker.minDate = System.currentTimeMillis() }.show()
+        },
+        enabled = !plan.unlimited,
+    ) {
+        Icon(Icons.Default.History, contentDescription = null)
+        Spacer(Modifier.width(8.dp))
+        Text("До ${formatDateOnly(plan.expiresAt)}")
+    }
+    if (allowUnlimited) ToggleRow("Без срока", plan.unlimited) { onPlan(plan.copy(unlimited = it)) }
+    OutlinedTextField(
+        value = plan.trafficGib,
+        onValueChange = { onPlan(plan.copy(trafficGib = it)) },
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text("Основной трафик, ГиБ") },
+        enabled = !plan.trafficUnlimited,
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+    )
+    if (allowTrafficUnlimited) ToggleRow("Без ограничения трафика", plan.trafficUnlimited) { onPlan(plan.copy(trafficUnlimited = it)) }
+}
+
+@Composable
+private fun QuotaDialog(
+    user: UserSummary,
+    mode: QuotaMode,
+    onDismiss: () -> Unit,
+    onSaveRenew: (AccessPlanInput, String) -> Unit,
+    onSaveExtra: (String, String) -> Unit,
+) {
+    val now = System.currentTimeMillis() / 1000L
+    val base = maxOf(now, user.expiresAt)
+    var plan by remember(user.password) {
+        mutableStateOf(AccessPlanInput(months = 1, expiresAt = calendarMonthsFrom(1, base), trafficGib = "35"))
+    }
+    var extraGib by remember(user.password) { mutableStateOf("10") }
+    var comment by remember(user.password) { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (mode == QuotaMode.Renew) "Продлить ${user.displayName}" else "Добавить трафик") },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (mode == QuotaMode.Renew) {
+                    AccessPlanFields(
+                        plan = plan,
+                        onPlan = { plan = it },
+                        baseEpoch = base,
+                        allowUnlimited = false,
+                        allowTrafficUnlimited = false,
+                    )
+                    Text(
+                        "Активный основной остаток сохранится. После истечения сохранится только дополнительный трафик.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = extraGib,
+                        onValueChange = { extraGib = it },
+                        label = { Text("Дополнительный трафик, ГиБ") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                }
+                OutlinedTextField(value = comment, onValueChange = { comment = it.take(200) }, label = { Text("Комментарий") }, singleLine = true)
+            }
+        },
+        confirmButton = {
+            Button(onClick = { if (mode == QuotaMode.Renew) onSaveRenew(plan, comment) else onSaveExtra(extraGib, comment) }) {
+                Text("Сохранить")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
+}
+
 @Composable
 private fun SharedUserFields(
     vkHash: String,
@@ -2942,10 +3110,6 @@ private fun SharedUserFields(
     savedHashes: List<String> = emptyList(),
     ports: String,
     onPorts: (String) -> Unit,
-    days: String,
-    onDays: (String) -> Unit,
-    unlimited: Boolean,
-    onUnlimited: (Boolean) -> Unit,
     disabled: Boolean,
     onDisabled: (Boolean) -> Unit,
     disabledLabel: String = "Создать отключённым",
@@ -2964,15 +3128,6 @@ private fun SharedUserFields(
         }
     }
     OutlinedTextField(value = ports, onValueChange = onPorts, label = { Text("Порты") }, singleLine = true)
-    OutlinedTextField(
-        value = days,
-        onValueChange = onDays,
-        label = { Text("Дней") },
-        singleLine = true,
-        enabled = !unlimited,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-    )
-    ToggleRow(label = "Бессрочно", checked = unlimited, onChecked = onUnlimited)
     ToggleRow(label = disabledLabel, checked = disabled, onChecked = onDisabled)
 }
 
@@ -3581,6 +3736,19 @@ private fun formatBytes(value: Long): String {
     }
     return if (index == 0) "${value} ${units[index]}" else "%.1f %s".format(Locale.US, amount, units[index])
 }
+
+private fun calendarMonthsFrom(months: Int, baseEpoch: Long = System.currentTimeMillis() / 1000L): Long =
+    Calendar.getInstance().apply {
+        timeInMillis = baseEpoch * 1000L
+        add(Calendar.MONTH, months)
+        set(Calendar.HOUR_OF_DAY, 23)
+        set(Calendar.MINUTE, 59)
+        set(Calendar.SECOND, 59)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis / 1000L
+
+private fun formatDateOnly(timestamp: Long): String =
+    SimpleDateFormat("dd.MM.yyyy", Locale.getDefault()).format(Date(timestamp * 1000L))
 
 private fun expirationLabel(timestamp: Long): String {
     if (timestamp <= 0L) return "Бессрочно"
