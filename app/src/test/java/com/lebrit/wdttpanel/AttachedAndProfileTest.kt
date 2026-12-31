@@ -20,6 +20,123 @@ class AttachedAndProfileTest {
     private val id = "a".repeat(64)
     private fun obj(text: String): JsonObject = Json.parseToJsonElement(text).jsonObject
 
+    @Test fun freshAttachedSnapshotUsesMonotonicAgeAndFailsClosed() {
+        val server = ServerProfile("fake", "Demo", "https://example.test", deploymentMode = "attached",
+            lastStatus = ConnectionStatus.Online, lastCheckedAt = Long.MAX_VALUE)
+        val snapshot = AppUiState(servers = listOf(server), activeServerId = server.id,
+            attachedOverview = AttachedOverview(true, 1, 1, 1),
+            attachedCapabilities = AttachedCapabilities(setOf("list", "create")),
+            attachedUsers = emptyList(), attachedCheckedElapsedMs = 10_000L)
+        assertTrue(snapshot.attachedFresh(10_000L)) // immediate recomposition before the next timer tick
+        assertTrue(snapshot.canManageAttached("create", 10_000L))
+        assertTrue(snapshot.canManageAttached("create", 130_000L))
+        assertFalse(snapshot.canManageAttached("create", 130_001L))
+        assertFalse(snapshot.attachedFresh(9_999L))
+        assertFalse(snapshot.copy(attachedCheckedElapsedMs = null).canManageAttached("create", 10_000L))
+        assertFalse(snapshot.copy(loading = true).canManageAttached("create", 10_000L))
+        assertFalse(snapshot.copy(attachedUsers = null).canManageAttached("create", 10_000L))
+        assertFalse(snapshot.copy(attachedOverview = AttachedOverview(false, null, null, null)).canManageAttached("create", 10_000L))
+        assertFalse(snapshot.copy(attachedCapabilities = AttachedCapabilities(setOf("list"))).canManageAttached("create", 10_000L))
+        assertFalse(snapshot.copy(servers = listOf(server.copy(lastStatus = ConnectionStatus.Offline))).canManageAttached("create", 10_000L))
+        assertTrue(snapshot.copy(servers = listOf(server.copy(lastCheckedAt = 0))).canManageAttached("create", 10_000L))
+        assertTrue(snapshot.canOpenAttachedFilter(AttachedUserFilter.Bound)) // may browse stale snapshot
+        assertFalse(snapshot.copy(attachedOverview = AttachedOverview(true, 1, null, 1)).canOpenAttachedFilter(AttachedUserFilter.Bound))
+    }
+
+    @Test fun autoRefreshIsThrottledAndNeverRetriesRejectedLogin() {
+        val profile = ServerProfile("fake", "Demo", "https://example.test", deploymentMode = "attached", lastStatus = ConnectionStatus.Online)
+        val state = AppUiState(servers = listOf(profile), activeServerId = profile.id)
+        assertTrue(state.attachedRefreshDue(100L, null))
+        assertFalse(state.attachedRefreshDue(45_099L, 100L))
+        assertTrue(state.attachedRefreshDue(45_100L, 100L))
+        assertFalse(state.copy(loading = true).attachedRefreshDue(90_000L, 100L))
+        assertFalse(state.copy(servers = listOf(profile.copy(lastStatus = ConnectionStatus.AuthRequired))).attachedRefreshDue(90_000L, 100L))
+        assertFalse(state.copy(servers = listOf(profile.copy(deploymentMode = "legacy"))).attachedRefreshDue(90_000L, 100L))
+    }
+
+    @Test fun responsiveMetricsRespectLargeFontAndNarrowViewport() {
+        assertEquals(3, attachedMetricColumns(600f, 1f))
+        assertEquals(2, attachedMetricColumns(330f, 1f))
+        assertEquals(1, attachedMetricColumns(330f, 1.5f))
+        assertEquals(1, attachedMetricColumns(250f, 2f))
+        assertEquals(2, attachedMetricColumns(640f, 2f))
+    }
+
+    @Test fun filtersAndSortingKeepUnknownSeparateFromZero() {
+        val rows = AttachedUser.parseList(obj("""{"users":[
+            {"id":"${"a".repeat(64)}","label":"Z","device_ids":["${"f".repeat(64)}"],"active_devices":1,"down_bytes":10,"up_bytes":20,"expires_at":100,"is_deactivated":false},
+            {"id":"${"b".repeat(64)}","label":"B","device_ids":[],"active_devices":0,"down_bytes":0,"up_bytes":0,"expires_at":200,"is_deactivated":true},
+            {"id":"${"c".repeat(64)}","label":"A","device_ids":null,"active_devices":null,"down_bytes":null,"up_bytes":null,"expires_at":null,"is_deactivated":null},
+            {"id":"${"d".repeat(64)}","label":"D","device_ids":["${"e".repeat(64)}"],"active_devices":0,"down_bytes":1,"up_bytes":null,"expires_at":50,"is_deactivated":false}
+        ]}"""))
+        assertEquals(listOf("Z","D"), rows.filter(AttachedUserFilter.Bound::matches).map { it.label })
+        assertEquals(listOf("Z"), rows.filter(AttachedUserFilter.Active::matches).map { it.label })
+        assertEquals(listOf("A"), rows.filter(AttachedUserFilter.Active::unknown).map { it.label })
+        assertEquals(listOf("A","B","D","Z"), AttachedUserSort.Name.sort(rows).map { it.label })
+        assertEquals(listOf("Z","B","A","D"), AttachedUserSort.TrafficTotal.sort(rows).map { it.label })
+        assertEquals(listOf("Z","D","B","A"), AttachedUserSort.TrafficRx.sort(rows).map { it.label })
+        assertEquals(listOf("Z","B","A","D"), AttachedUserSort.TrafficTx.sort(rows).map { it.label })
+        assertEquals(listOf("D","Z","B","A"), AttachedUserSort.Bound.sort(rows).map { it.label })
+        assertEquals(listOf("Z","B","D","A"), AttachedUserSort.Active.sort(rows).map { it.label })
+        assertEquals(listOf("D","Z","B","A"), AttachedUserSort.Expiry.sort(rows).map { it.label })
+        assertEquals(listOf("D","Z","B","A"), AttachedUserSort.Status.sort(rows).map { it.label })
+        assertFalse(AttachedUserSort.TrafficRx.available(rows, false))
+        assertTrue(AttachedUserSort.TrafficRx.available(rows, true))
+        assertFalse(AttachedUserSort.Active.available(listOf(rows[2]), true))
+    }
+
+    @Test fun realReadPathAcceptsNativeShapeAndRejectsPartialSnapshot() = runBlocking {
+        val fixture = secureFixture()
+        var failed = false
+        var reachable = true
+        val routes = CopyOnWriteArrayList<String>()
+        val capability = """{"users":{"list":true,"create":true,"update":true,"activate":true,"deactivate":true,"delete":true,"unbind_device":true,"export_profile":true},"metrics":{"host":false,"route_health":false,"relay_health":false,"traffic_counters":true,"quotas":false,"speed":false},"system_actions":false}"""
+        fixture.server.createContext("/api/v1/") { e ->
+            val route = e.requestURI.path.removePrefix("/api/v1/")
+            val bearer = e.requestHeaders.getFirst("Authorization")
+            routes.add(route)
+            e.requestBody.close()
+            val payload = when (route) {
+                "info" -> { assertNull(bearer); """{"mode":"attached"}""" }
+                "auth/login" -> """{"token":"synthetic-token","server":{"panel_version":"test"}}"""
+                "auth/session" -> { assertEquals("Bearer synthetic-token", bearer); "{}" }
+                "attached/capabilities" -> """{"mode":"attached","capabilities":$capability,"metrics_available":false,"generated_password_limit":10,"native_get_may_cleanup_expired":true}"""
+                "attached/overview" -> """{"mode":"attached","capabilities":$capability,"metrics_available":false,"generated_password_limit":10,"deployment":{"mode":"attached","capabilities":$capability,"metrics_available":false},"admin_api_reachable":$reachable,"users":1,"devices":1,"active_devices":1,"stats":null,"host_metrics":null,"tunnel_health":null,"quota":null}"""
+                "attached/users" -> """{"mode":"attached","users":[{"id":"$id","label":"Demo","vk_hash":null,"vk_hash_present":false,"ports":null,"legacy_ports_present":false,"max_devices":1,"device_ids":["${"b".repeat(64)}"],"expires_at":2000000000,"is_deactivated":false,"down_bytes":0,"up_bytes":4,"active_devices":1,"raw_port":56003,"direct_port":null,"native_raw_supported":true,"native_direct_supported":false}],"password_limit":10}"""
+                else -> "{}"
+            }
+            if (route.startsWith("attached/")) assertEquals("Bearer synthetic-token", bearer)
+            if (route == "attached/users" && failed) e.reply(503, """{"ok":false,"error":"temporary"}""")
+            else e.reply(200, """{"ok":true,"result":$payload}""")
+        }
+        fixture.server.start()
+        try {
+            val api = fixture.api
+            val initial = fixture.profile.copy(token = "")
+            val profile = initial.copy(token = api.login(initial, "synthetic").token)
+            api.session(profile)
+            val snapshot = api.readAttachedSnapshot(profile)
+            assertTrue(snapshot.capabilities.permits("create"))
+            assertEquals(1, snapshot.overview.users)
+            assertEquals(1, snapshot.users?.size)
+            assertEquals(1, snapshot.users?.first()?.activeDevices)
+            assertEquals(0L, snapshot.users?.first()?.downBytes)
+            failed = true
+            val error = runCatching { api.readAttachedSnapshot(profile) }.exceptionOrNull()
+            assertTrue(error is com.lebrit.wdttpanel.data.ApiException && error.httpStatus == 503)
+            failed = false
+            reachable = false
+            val countBefore = routes.count { it == "attached/users" }
+            val unavailable = api.readAttachedSnapshot(profile)
+            assertEquals(false, unavailable.overview.adminApiReachable)
+            assertNull(unavailable.users)
+            assertEquals(countBefore, routes.count { it == "attached/users" })
+            reachable = true
+            assertEquals(1, api.readAttachedSnapshot(profile).users?.size)
+            assertEquals(1, routes.count { it == "auth/login" })
+        } finally { fixture.server.stop(0) }
+    }
+
     @Test fun capabilitiesDefaultDeny() {
         val missing = AttachedCapabilities.parse(obj("{}"))
         assertFalse(missing.permits("delete"))

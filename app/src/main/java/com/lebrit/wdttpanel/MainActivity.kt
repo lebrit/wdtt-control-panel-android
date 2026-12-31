@@ -133,6 +133,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lebrit.wdttpanel.data.NotificationHelper
@@ -205,6 +207,16 @@ class MainActivity : ComponentActivity() {
                         while (true) {
                             delay(10_000)
                             viewModel.refreshUsers()
+                        }
+                    }
+                }
+                LaunchedEffect(state.selectedTab, state.activeServerId, state.activeServer?.deploymentMode) {
+                    if (state.attached && state.selectedTab in setOf(AppTab.Dashboard, AppTab.Users)) {
+                        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                            while (true) {
+                                viewModel.refreshAttachedIfDue()
+                                delay(15_000)
+                            }
                         }
                     }
                 }
@@ -354,8 +366,8 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
                         showServerDialog = true
                     },
                 )
-                state.attached && state.selectedTab == AppTab.Dashboard -> AttachedDashboard(state) { viewModel.selectTab(AppTab.Users) }
-                state.attached && state.selectedTab == AppTab.Users -> AttachedUsersScreen(state, viewModel::attachedUserAction)
+                state.attached && state.selectedTab == AppTab.Dashboard -> AttachedDashboard(state, viewModel::refresh, viewModel::openAttachedUsers)
+                state.attached && state.selectedTab == AppTab.Users -> AttachedUsersScreen(state, viewModel::refresh, viewModel::openAttachedUsers, viewModel::attachedUserAction)
                 state.attached && state.selectedTab == AppTab.Settings -> LazyColumn(
                     modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -377,7 +389,7 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
                         OutlinedButton(onClick = viewModel::refresh, enabled = !state.loading) { Text("Обновить") }
                     }
                 }
-                state.attached && state.selectedTab !in setOf(AppTab.Dashboard, AppTab.Users, AppTab.Settings, AppTab.Servers) -> AttachedDashboard(state) { viewModel.selectTab(AppTab.Users) }
+                state.attached && state.selectedTab !in setOf(AppTab.Dashboard, AppTab.Users, AppTab.Settings, AppTab.Servers) -> AttachedDashboard(state, viewModel::refresh, viewModel::openAttachedUsers)
                 state.selectedTab == AppTab.Dashboard -> DashboardScreen(
                     state = state,
                     onSwitch = viewModel::switchServer,

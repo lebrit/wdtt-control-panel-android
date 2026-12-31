@@ -1,6 +1,7 @@
 package com.lebrit.wdttpanel.ui
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lebrit.wdttpanel.data.ApiException
@@ -10,9 +11,8 @@ import com.lebrit.wdttpanel.data.SecureServerStore
 import com.lebrit.wdttpanel.model.AppTab
 import com.lebrit.wdttpanel.model.AppThemeMode
 import com.lebrit.wdttpanel.model.AppUiState
-import com.lebrit.wdttpanel.model.AttachedCapabilities
-import com.lebrit.wdttpanel.model.AttachedOverview
 import com.lebrit.wdttpanel.model.AttachedUser
+import com.lebrit.wdttpanel.model.AttachedUserFilter
 import com.lebrit.wdttpanel.model.AttachedUserInput
 import com.lebrit.wdttpanel.model.CleanupFile
 import com.lebrit.wdttpanel.model.CleanupItem
@@ -57,6 +57,7 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
     val state: StateFlow<AppUiState> = _state.asStateFlow()
     private var favoriteUsersByServer: Map<String, Set<String>> = emptyMap()
     private var userHistoryByServer: Map<String, List<UserHistoryPoint>> = emptyMap()
+    private var lastAttachedAttempt: Pair<String, Long>? = null
 
     init {
         viewModelScope.launch {
@@ -85,6 +86,13 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openAttachedUsers(filter: AttachedUserFilter) {
+        _state.update {
+            if (!it.attached || (filter != AttachedUserFilter.All && !it.canOpenAttachedFilter(filter))) it
+            else it.copy(selectedTab = AppTab.Users, attachedUserFilter = filter, error = null, message = null)
+        }
+    }
+
     fun clearMessages() {
         _state.update { it.copy(message = null, error = null) }
     }
@@ -100,16 +108,28 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshAttachedIfDue() {
+        val snapshot = _state.value
+        val profile = snapshot.activeServer ?: return
+        val elapsed = SystemClock.elapsedRealtime()
+        val previous = lastAttachedAttempt?.takeIf { it.first == profile.id }?.second
+        if (snapshot.attachedRefreshDue(elapsed, previous)) refresh()
+    }
+
     fun refresh() {
-        val profile = _state.value.activeServer ?: return
+        val snapshot = _state.value
+        val profile = snapshot.activeServer ?: return
+        if (snapshot.loading) return
+        if (snapshot.attached) lastAttachedAttempt = profile.id to SystemClock.elapsedRealtime()
+        _state.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null) }
             val result = runCatching {
                 val startedAt = now()
                 val mode = deploymentMode(api.info(profile))
                 val authed = ensureAuthenticated(profile.copy(deploymentMode = mode))
                 if (mode != profile.deploymentMode) replaceAndPersist(authed)
                 if (mode == "attached") {
+                    lastAttachedAttempt = authed.id to SystemClock.elapsedRealtime()
                     readAttached(authed, startedAt)
                     return@runCatching
                 }
@@ -131,6 +151,7 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                         loading = false,
                         overview = overview,
                         attachedOverview = null,
+                        attachedCheckedElapsedMs = null,
                         attachedCapabilities = null,
                         attachedUsers = null,
                         attachedProfile = null,
@@ -148,19 +169,26 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
             }
             val error = result.exceptionOrNull()
             if (error != null) {
-                markServer(profile.id, ConnectionStatus.Offline)
+                val status = if (error is ApiException && error.httpStatus in setOf(401, 403)) ConnectionStatus.AuthRequired else ConnectionStatus.Offline
+                runCatching { markServer(profile.id, status) }
                 _state.update {
                     if (it.activeServerId != profile.id) it else it.copy(
                         loading = false,
                         attachedOverview = null,
+                        attachedCheckedElapsedMs = null,
                         attachedCapabilities = null,
                         attachedUsers = null,
                         attachedProfile = null,
-                        error = if (it.attached) "Не удалось получить данные attached" else error.message ?: "Не удалось обновить сервер",
+                        error = if (it.attached && status == ConnectionStatus.AuthRequired) "Авторизация отклонена; проверьте учётные данные сервера"
+                                else if (it.attached) "Не удалось получить статус attached" else error.message ?: "Не удалось обновить сервер",
                     )
                 }
             }
         }
+    }
+
+    private fun busyServerMessage() {
+        _state.update { it.copy(error = "Дождитесь текущей проверки сервера и повторите действие") }
     }
 
     private fun deploymentMode(info: JsonObject): String =
@@ -171,20 +199,18 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
         }
 
     private suspend fun readAttached(profile: ServerProfile, startedAt: Long) {
-        val capabilities = AttachedCapabilities.parse(api.attachedCapabilities(profile))
-        val overview = runCatching { AttachedOverview.parse(api.attachedOverview(profile)) }.getOrNull()
-        val users = if (overview?.adminApiReachable == true && capabilities.permits("list")) {
-            runCatching { AttachedUser.parseList(api.attachedUsers(profile)) }.getOrNull()
-        } else null
+        val snapshot = api.readAttachedSnapshot(profile)
+        val checkedElapsed = SystemClock.elapsedRealtime()
         val checked = profile.copy(lastStatus = ConnectionStatus.Online, lastCheckedAt = now(), lastLatencyMs = now() - startedAt)
         replaceAndPersist(checked)
         _state.update {
             if (it.activeServerId != checked.id) it else it.copy(
                 loading = false,
                 overview = null,
-                attachedOverview = overview,
-                attachedCapabilities = capabilities,
-                attachedUsers = users,
+                attachedOverview = snapshot.overview,
+                attachedCapabilities = snapshot.capabilities,
+                attachedUsers = snapshot.users,
+                attachedCheckedElapsedMs = checkedElapsed,
                 users = emptyList(),
                 qwdttSubscription = null,
                 vkHashes = emptyList(),
@@ -193,7 +219,7 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                 telegram = TelegramSettings(),
                 cleanup = null,
                 selectedTab = if (it.selectedTab in setOf(AppTab.Profiles, AppTab.Logs)) AppTab.Dashboard else it.selectedTab,
-                error = if (overview == null) "Статус native API не получен" else null,
+                error = null,
             )
         }
     }
@@ -207,7 +233,11 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
             "unbind-device" -> "unbind_device"
             else -> action
         }
-        if (!snapshot.attached || snapshot.loading || profile.lastStatus != ConnectionStatus.Online || now() - profile.lastCheckedAt !in 0L..120_000L || snapshot.attachedOverview?.adminApiReachable != true || snapshot.attachedCapabilities?.permits(capability) != true) return
+        if (!snapshot.canManageAttached(capability, SystemClock.elapsedRealtime())) {
+            _state.update { it.copy(error = "Команда не отправлена: обновите статус и проверьте доступность действия") }
+            if (snapshot.attached && !snapshot.loading && !snapshot.attachedFresh(SystemClock.elapsedRealtime())) refresh()
+            return
+        }
         if (action !in setOf("create", "update", "activate", "deactivate", "delete", "unbind-device", "profile")) return
         if (action != "create" && (user == null || snapshot.attachedUsers?.any { it.id == user.id } != true)) return
         if (action == "unbind-device" && (device == null || user?.deviceIds?.contains(device) != true)) return
@@ -232,7 +262,7 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onFailure {
                 if (_state.value.activeServerId == profile.id) {
-                    _state.update { current -> current.copy(loading = false, error = "Команда attached не выполнена; проверьте доступность и ограничения сервера") }
+                    _state.update { current -> current.copy(loading = false, attachedCheckedElapsedMs = null, error = "Результат команды не подтверждён; обновите статус и проверьте список перед повтором") }
                 }
             }
         }
@@ -507,6 +537,7 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
         allowInsecureTls: Boolean,
         alertsEnabled: Boolean,
     ) {
+        if (_state.value.loading) return busyServerMessage()
         viewModelScope.launch {
             val current = _state.value.servers.firstOrNull { it.id == editingId }
             val savedPassword = password.ifBlank { current?.password.orEmpty() }
@@ -547,8 +578,10 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                         servers = nextServers,
                         activeServerId = checked.id,
                         selectedTab = AppTab.Dashboard,
+                        attachedUserFilter = AttachedUserFilter.All,
                         overview = null,
                         attachedOverview = null,
+                        attachedCheckedElapsedMs = null,
                         attachedCapabilities = null,
                         attachedUsers = null,
                         attachedProfile = null,
@@ -572,14 +605,22 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun switchServer(id: String) {
+        if (_state.value.loading) return busyServerMessage()
+        _state.update { it.copy(loading = true) }
         viewModelScope.launch {
-            persist(_state.value.servers, id)
+            if (runCatching { persist(_state.value.servers, id) }.isFailure) {
+                _state.update { it.copy(loading = false, error = "Не удалось сохранить выбор сервера") }
+                return@launch
+            }
             _state.update {
                 it.copy(
+                    loading = false,
                     activeServerId = id,
                     selectedTab = AppTab.Dashboard,
+                    attachedUserFilter = AttachedUserFilter.All,
                     overview = null,
                     attachedOverview = null,
+                    attachedCheckedElapsedMs = null,
                     attachedCapabilities = null,
                     attachedUsers = null,
                     attachedProfile = null,
@@ -599,6 +640,8 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteServer(id: String) {
+        if (_state.value.loading) return busyServerMessage()
+        _state.update { it.copy(loading = true) }
         viewModelScope.launch {
             val next = _state.value.servers.filterNot { it.id == id }
             val active = when {
@@ -607,14 +650,20 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
             }
             favoriteUsersByServer = favoriteUsersByServer - id
             userHistoryByServer = userHistoryByServer - id
-            persist(next, active)
+            if (runCatching { persist(next, active) }.isFailure) {
+                _state.update { it.copy(loading = false, error = "Не удалось сохранить список серверов") }
+                return@launch
+            }
             _state.update {
                 it.copy(
+                    loading = false,
                     servers = next,
                     activeServerId = active,
                     selectedTab = if (next.isEmpty()) AppTab.Servers else it.selectedTab,
+                    attachedUserFilter = AttachedUserFilter.All,
                     overview = null,
                     attachedOverview = null,
+                    attachedCheckedElapsedMs = null,
                     attachedCapabilities = null,
                     attachedUsers = null,
                     attachedProfile = null,
@@ -652,6 +701,7 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setServerAlertsEnabled(id: String, enabled: Boolean) {
+        if (_state.value.loading) return busyServerMessage()
         viewModelScope.launch {
             val next = _state.value.servers.map { server ->
                 if (server.id == id) server.copy(alertsEnabled = enabled) else server
@@ -935,8 +985,11 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun ensureAuthenticated(profile: ServerProfile): ServerProfile {
         if (profile.token.isNotBlank()) {
-            runCatching { api.session(profile) }
-                .onSuccess { return profile }
+            val session = runCatching { api.session(profile) }
+            if (session.isSuccess) return profile
+            val failure = session.exceptionOrNull()!!
+            // Only a rejected token permits re-login; connectivity, TLS and other HTTP failures do not.
+            if (profile.deploymentMode == "attached" && (failure !is ApiException || failure.httpStatus != 401)) throw failure
         }
         if (profile.password.isBlank()) {
             markServer(profile.id, ConnectionStatus.AuthRequired)

@@ -270,7 +270,10 @@ data class AppUiState(
     val attachedOverview: AttachedOverview? = null,
     val attachedCapabilities: AttachedCapabilities? = null,
     val attachedUsers: List<AttachedUser>? = null,
+    val attachedUserFilter: AttachedUserFilter = AttachedUserFilter.All,
     val attachedProfile: QwdttProfile? = null,
+    // Valid only in this process, after a completed attached API read. Never persist as wall time.
+    val attachedCheckedElapsedMs: Long? = null,
     val users: List<UserSummary> = emptyList(),
     val favoriteUsers: Set<String> = emptySet(),
     val userHistory: Map<String, List<UserHistoryPoint>> = emptyMap(),
@@ -289,4 +292,25 @@ data class AppUiState(
         get() = servers.firstOrNull { it.id == activeServerId }
     val attached: Boolean get() = activeServer?.deploymentMode == "attached"
     val deploymentKnown: Boolean get() = activeServer?.deploymentMode?.let { it == "legacy" || it == "attached" } == true
+
+    fun attachedFresh(nowElapsedMs: Long): Boolean = attached &&
+        activeServer?.lastStatus == ConnectionStatus.Online && attachedOverview != null && attachedCapabilities != null &&
+        attachedCheckedElapsedMs?.let { checked -> nowElapsedMs >= checked && nowElapsedMs - checked <= 120_000L } == true
+
+    /** Stale snapshots may be browsed, not mutated. Unknown aggregates are not navigation promises. */
+    fun canOpenAttachedFilter(filter: AttachedUserFilter): Boolean =
+        attached && attachedCapabilities?.permits("list") == true && attachedUsers != null &&
+        when (filter) {
+            AttachedUserFilter.All -> attachedOverview?.users != null
+            AttachedUserFilter.Bound -> attachedOverview?.devices != null
+            AttachedUserFilter.Active -> attachedOverview?.activeDevices != null
+        }
+
+    fun attachedRefreshDue(nowElapsedMs: Long, lastAttemptElapsedMs: Long?): Boolean =
+        attached && !loading && activeServer?.lastStatus != ConnectionStatus.AuthRequired &&
+        (lastAttemptElapsedMs == null || nowElapsedMs - lastAttemptElapsedMs >= 45_000L)
+
+    fun canManageAttached(action: String, nowElapsedMs: Long): Boolean = !loading && attachedFresh(nowElapsedMs) &&
+        attachedOverview?.adminApiReachable == true && attachedCapabilities?.permits(action) == true &&
+        (attachedCapabilities?.permits("list") != true || attachedUsers != null)
 }

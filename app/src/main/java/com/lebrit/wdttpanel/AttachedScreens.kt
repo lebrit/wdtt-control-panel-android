@@ -13,9 +13,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import android.os.SystemClock
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -29,7 +31,7 @@ import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun AttachedDashboard(state: AppUiState, onUsers: () -> Unit) {
+internal fun AttachedDashboard(state: AppUiState, onRefresh: () -> Unit, onUsers: (AttachedUserFilter) -> Unit) {
     val overview = state.attachedOverview
     val cap = state.attachedCapabilities
     val currentTime = attachedClock()
@@ -51,23 +53,37 @@ internal fun AttachedDashboard(state: AppUiState, onUsers: () -> Unit) {
                         val reachable = overview?.adminApiReachable
                         Icon(if (fresh && reachable == true) Icons.Default.CheckCircle else Icons.Default.Warning, null, tint = if (fresh && reachable == true) Color(0xFF15803D) else MaterialTheme.colorScheme.onPrimaryContainer)
                         Text(when {
+                            state.loading -> "Обновляем статус Native Admin API"
+                            state.activeServer?.lastStatus == ConnectionStatus.AuthRequired -> "Требуется авторизация"
                             !fresh && overview != null -> "Последняя проверка устарела"
                             reachable == true -> "Native Admin API ответил"
                             reachable == false -> "Native Admin API недоступен"
                             else -> "Статус Native Admin API неизвестен"
                         }, fontWeight = FontWeight.Medium)
                     }
-                    Text("Проверено: ${attachedCheckedAt(state.activeServer?.lastCheckedAt)}")
+                    Text("Последняя попытка: ${attachedCheckedAt(state.activeServer?.lastCheckedAt)}")
+                    FilledTonalButton(onClick = onRefresh, enabled = !state.loading, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.Refresh, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (state.loading) "Обновляем…" else "Обновить статус")
+                    }
                     Text("Это проверка управления пользователями, не подтверждение связи через VPN, TURN или зарубежные маршруты.", style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
         item {
             Text(if (fresh) "Последний ответ API" else "Последний снимок · обновите сервер", style = MaterialTheme.typography.labelLarge)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                AttachedMetric("Пользователи", overview?.users?.toString(), Modifier.weight(1f))
-                AttachedMetric("Привязки", overview?.devices?.toString(), Modifier.weight(1f))
-                AttachedMetric("Активных устройств", overview?.activeDevices?.toString(), Modifier.weight(1f))
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val columns = attachedMetricColumns(maxWidth.value, LocalDensity.current.fontScale)
+                FlowRow(
+                    maxItemsInEachRow = columns,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AttachedMetric("Пользователи", overview?.users?.toString(), Modifier.weight(1f), state.canOpenAttachedFilter(AttachedUserFilter.All)) { onUsers(AttachedUserFilter.All) }
+                    AttachedMetric("Привязки", overview?.devices?.toString(), Modifier.weight(1f), state.canOpenAttachedFilter(AttachedUserFilter.Bound)) { onUsers(AttachedUserFilter.Bound) }
+                    AttachedMetric("Активных устройств", overview?.activeDevices?.toString(), Modifier.weight(1f), state.canOpenAttachedFilter(AttachedUserFilter.Active)) { onUsers(AttachedUserFilter.Active) }
+                }
             }
         }
         item {
@@ -75,7 +91,7 @@ internal fun AttachedDashboard(state: AppUiState, onUsers: () -> Unit) {
                 if (cap?.generatedPasswordLimit != null) {
                     Text("Лимит нативных паролей: ${cap.generatedPasswordLimit} (${cap.limitSource.ifBlank { "источник не указан" }})", style = MaterialTheme.typography.bodySmall)
                 }
-                FilledTonalButton(onClick = onUsers, enabled = cap?.permits("list") == true, modifier = Modifier.fillMaxWidth()) {
+                FilledTonalButton(onClick = { onUsers(AttachedUserFilter.All) }, enabled = state.activeServer != null, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.Groups, null)
                     Spacer(Modifier.width(10.dp))
                     Text("Пользователи и профили")
@@ -91,18 +107,26 @@ internal fun AttachedDashboard(state: AppUiState, onUsers: () -> Unit) {
                         Text("—", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                Text("Системные команды, очистка и глобальные настройки недоступны в этом режиме.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Прочерк означает, что native API не предоставляет этот показатель. Это не ошибка и не нулевое значение. Системные команды, очистка и глобальные настройки недоступны в этом режиме.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
 }
 
+internal fun attachedMetricColumns(widthDp: Float, fontScale: Float): Int {
+    val minimum = 120f * fontScale.coerceAtLeast(1f) + 24f
+    return (3 downTo 1).firstOrNull { widthDp >= it * minimum + (it - 1) * 10f } ?: 1
+}
+
 @Composable
-private fun AttachedMetric(label: String, value: String?, modifier: Modifier) {
-    Card(modifier = modifier, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+private fun AttachedMetric(label: String, value: String?, modifier: Modifier, navigable: Boolean, onClick: () -> Unit) {
+    Card(onClick = onClick, enabled = navigable, modifier = modifier, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(value ?: "—", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, minLines = 2)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(value ?: "—", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                if (navigable) Icon(Icons.Default.ChevronRight, "Открыть список")
+            }
+            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -129,19 +153,25 @@ private data class PendingAction(val action: String, val user: AttachedUser, val
 @Composable
 internal fun AttachedUsersScreen(
     state: AppUiState,
+    onRefresh: () -> Unit,
+    onFilter: (AttachedUserFilter) -> Unit,
     onAction: (String, AttachedUser?, AttachedUserInput?, String?) -> Unit,
 ) {
     val cap = state.attachedCapabilities
     val loaded = state.attachedUsers
     val currentTime = attachedClock()
     val reachable = state.attachedFresh(currentTime) && state.attachedOverview?.adminApiReachable == true
-    val enabled: (String) -> Boolean = { action -> !state.loading && reachable && cap?.permits(action) == true }
+    val enabled: (String) -> Boolean = { action -> state.canManageAttached(action, currentTime) }
     var query by remember(state.activeServerId) { mutableStateOf("") }
     var expandedId by remember(state.activeServerId) { mutableStateOf<String?>(null) }
     var create by remember(state.activeServerId) { mutableStateOf(false) }
     var edit by remember(state.activeServerId) { mutableStateOf<AttachedUser?>(null) }
     var pending by remember(state.activeServerId) { mutableStateOf<PendingAction?>(null) }
-    val users = loaded.orEmpty().filter { it.label.contains(query.trim(), ignoreCase = true) }
+    val filter = state.attachedUserFilter
+    var sorting by remember(state.activeServerId) { mutableStateOf(AttachedUserSort.Name) }
+    var sortMenu by remember(state.activeServerId) { mutableStateOf(false) }
+    val users = sorting.sort(loaded.orEmpty().filter { filter.matches(it) && it.label.contains(query.trim(), ignoreCase = true) })
+    val unknown = loaded.orEmpty().count { filter.unknown(it) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -161,13 +191,68 @@ internal fun AttachedUsersScreen(
             }
         }
         item {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                AttachedUserFilter.entries.forEach { option ->
+                    FilterChip(
+                        selected = filter == option,
+                        onClick = { onFilter(option) },
+                        enabled = option == AttachedUserFilter.All || state.canOpenAttachedFilter(option),
+                        label = { Text(when (option) {
+                            AttachedUserFilter.All -> "Все"
+                            AttachedUserFilter.Bound -> "С привязками"
+                            AttachedUserFilter.Active -> "С активными устройствами"
+                        }) },
+                    )
+                }
+            }
+            if (filter != AttachedUserFilter.All) {
+                Text(if (filter == AttachedUserFilter.Bound) "Показаны пользователи с известными привязками. Раскройте карточку для списка устройств."
+                    else "Показаны пользователи с активными устройствами по счётчику API. Конкретное активное устройство не определено.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (unknown > 0) Text("Нет данных для $unknown пользователей.", style = MaterialTheme.typography.bodySmall)
+            }
+            Box(Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { sortMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.Sort, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Сортировка: ${attachedSortLabel(sorting)}", Modifier.weight(1f))
+                    Icon(Icons.Default.ArrowDropDown, null)
+                }
+                DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                    AttachedUserSort.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(attachedSortLabel(option)) },
+                            enabled = option.available(loaded.orEmpty(), cap?.trafficCounters == true),
+                            onClick = { sorting = option; sortMenu = false },
+                            trailingIcon = { if (sorting == option) Icon(Icons.Default.Check, null) },
+                        )
+                    }
+                }
+            }
+            Text("Последний выход в сеть не предоставляется native API.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedTextField(
                 value = query, onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth(), singleLine = true,
                 label = { Text("Поиск по имени") },
                 leadingIcon = { Icon(Icons.Default.Search, null) },
             )
-            if (!reachable) Text("Управление приостановлено: обновите статус native API.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            if (state.loading || !reachable || (cap?.permits("list") == true && loaded == null)) {
+                Text(
+                    when {
+                        state.loading -> "Обновляем статус сервера…"
+                        state.activeServer?.lastStatus == ConnectionStatus.AuthRequired -> "Требуется авторизация. Проверьте пароль сервера."
+                        state.attachedOverview?.adminApiReachable == false && state.attachedFresh(currentTime) -> "Native Admin API недоступен. Команды приостановлены."
+                        else -> "Управление приостановлено до успешной проверки API."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (state.loading) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                )
+                OutlinedButton(onClick = onRefresh, enabled = !state.loading, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.Refresh, null); Spacer(Modifier.width(8.dp)); Text("Обновить статус")
+                }
+            } else if (cap?.permits("create") != true) {
+                Text("Сервер не разрешил создание пользователей.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         if (loaded == null) item { AttachedCard("Нет данных") { Text("Обновите сервер вручную. Нулевые значения не подставляются.") } }
         if (loaded != null && loaded.isEmpty()) item { AttachedCard("Список пуст") { Text("Подтверждённых записей нет.") } }
@@ -219,11 +304,11 @@ internal fun AttachedUsersScreen(
             }
         }
     }
-    if (create) AttachedEditDialog(null, onDismiss = { create = false }) {
+    if (create) AttachedEditDialog(null, canSave = enabled("create"), onDismiss = { create = false }) {
         create = false
         onAction("create", null, it, null)
     }
-    edit?.let { user -> AttachedEditDialog(user, onDismiss = { edit = null }) {
+    edit?.let { user -> AttachedEditDialog(user, canSave = enabled("update") && loaded?.any { it.id == user.id } == true, onDismiss = { edit = null }) {
         edit = null
         onAction("update", user, it, null)
     } }
@@ -239,15 +324,28 @@ internal fun AttachedUsersScreen(
             title = { Text("$verb?") },
             text = { Text("Пользователь: ${action.user.label}. Изменение будет отправлено на выбранный сервер.") },
             confirmButton = {
-                Button(onClick = { pending = null; onAction(action.action, action.user, null, action.device) }) { Text("Подтвердить") }
+                Button(enabled = enabled(if (action.action == "unbind-device") "unbind_device" else action.action) &&
+                    loaded?.any { it.id == action.user.id && (action.action != "unbind-device" || action.device?.let { id -> it.deviceIds?.contains(id) == true } == true) } == true,
+                    onClick = { pending = null; onAction(action.action, action.user, null, action.device) }) { Text("Подтвердить") }
             },
             dismissButton = { TextButton(onClick = { pending = null }) { Text("Отмена") } },
         )
     }
 }
 
+private fun attachedSortLabel(sort: AttachedUserSort): String = when (sort) {
+    AttachedUserSort.Name -> "Имя (А–Я)"
+    AttachedUserSort.TrafficTotal -> "Трафик (всего)"
+    AttachedUserSort.TrafficRx -> "Трафик RX"
+    AttachedUserSort.TrafficTx -> "Трафик TX"
+    AttachedUserSort.Bound -> "Число привязок"
+    AttachedUserSort.Active -> "Активные устройства"
+    AttachedUserSort.Expiry -> "Ближайшее окончание срока"
+    AttachedUserSort.Status -> "Включённые сначала"
+}
+
 @Composable
-private fun AttachedEditDialog(user: AttachedUser?, onDismiss: () -> Unit, onSave: (AttachedUserInput) -> Unit) {
+private fun AttachedEditDialog(user: AttachedUser?, canSave: Boolean, onDismiss: () -> Unit, onSave: (AttachedUserInput) -> Unit) {
     var label by remember(user?.id) { mutableStateOf(user?.label.orEmpty()) }
     var changeHash by remember(user?.id) { mutableStateOf(user == null) }
     var hash by remember(user?.id) { mutableStateOf("") }
@@ -273,10 +371,11 @@ private fun AttachedEditDialog(user: AttachedUser?, onDismiss: () -> Unit, onSav
                 OutlinedTextField(value = devices, onValueChange = { devices = it }, label = { Text("Макс. устройств (1–65535)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
                 if (user == null) OutlinedTextField(value = ports, onValueChange = { ports = it }, label = { Text("DTLS, WG, локальный порт") }, supportingText = { Text("Необязательно, пусто — значения сервера. Например 56000,56001,9000.") }, singleLine = true)
                 Text("Квоты, бессрочный доступ и смена портов существующего пользователя не поддерживаются native API.", style = MaterialTheme.typography.bodySmall)
+                if (!canSave) Text("Сохранение недоступно до успешной проверки API.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
         },
         confirmButton = {
-            Button(enabled = valid, onClick = {
+            Button(enabled = valid && canSave, onClick = {
                 onSave(AttachedUserInput(label.trim(), hash.trim().takeIf { changeHash }, dayValue, deviceValue, ports.takeIf { it.isNotBlank() }?.split(',')?.joinToString(",") { it.trim() }))
             }) { Text("Сохранить") }
         },
@@ -286,17 +385,15 @@ private fun AttachedEditDialog(user: AttachedUser?, onDismiss: () -> Unit, onSav
 
 @Composable
 private fun attachedClock(): Long {
-    val now by produceState(System.currentTimeMillis()) {
+    val sampled by produceState(SystemClock.elapsedRealtime()) {
         while (true) {
-            kotlinx.coroutines.delay(15_000)
-            value = System.currentTimeMillis()
+            kotlinx.coroutines.delay(5_000)
+            value = SystemClock.elapsedRealtime()
         }
     }
-    return now
+    // A newly received check may be newer than the last UI tick. Sample again at recomposition.
+    return maxOf(sampled, SystemClock.elapsedRealtime())
 }
-
-private fun AppUiState.attachedFresh(now: Long): Boolean =
-    activeServer?.let { it.lastStatus == ConnectionStatus.Online && now - it.lastCheckedAt in 0L..120_000L } == true
 
 private fun attachedCheckedAt(epoch: Long?): String =
     epoch?.takeIf { it > 0L }?.let {

@@ -1,6 +1,8 @@
 package com.lebrit.wdttpanel.model
 
 import kotlinx.serialization.json.*
+import java.math.BigInteger
+import java.util.Locale
 
 /** Separate, restricted API v1 model. Missing data remains unknown, not zero or offline. */
 data class AttachedCapabilities(
@@ -38,6 +40,56 @@ data class AttachedOverview(
             devices = root.intValue("devices"),
             activeDevices = root.intValue("active_devices"),
         )
+    }
+}
+
+enum class AttachedUserSort {
+    Name, TrafficTotal, TrafficRx, TrafficTx, Bound, Active, Expiry, Status;
+
+    private fun total(user: AttachedUser): BigInteger? =
+        user.downBytes?.let { rx -> user.upBytes?.let { tx -> BigInteger.valueOf(rx).add(BigInteger.valueOf(tx)) } }
+
+    fun available(users: List<AttachedUser>, trafficCounters: Boolean): Boolean = when (this) {
+        Name -> true
+        TrafficTotal -> trafficCounters && users.any { total(it) != null }
+        TrafficRx -> trafficCounters && users.any { it.downBytes != null }
+        TrafficTx -> trafficCounters && users.any { it.upBytes != null }
+        Bound -> users.any { it.deviceIds != null }
+        Active -> users.any { it.activeDevices != null }
+        Expiry -> users.any { it.expiresAt != null }
+        Status -> users.any { it.deactivated != null }
+    }
+
+    fun sort(users: List<AttachedUser>): List<AttachedUser> {
+        val byName = compareBy<AttachedUser> { it.label.lowercase(Locale.ROOT) }.thenBy { it.id }
+        val primary = when (this) {
+            Name -> byName
+            TrafficTotal -> compareByDescending<AttachedUser> { total(it) }
+            TrafficRx -> compareByDescending<AttachedUser> { it.downBytes }
+            TrafficTx -> compareByDescending<AttachedUser> { it.upBytes }
+            Bound -> compareByDescending<AttachedUser> { it.deviceIds?.size }
+            Active -> compareByDescending<AttachedUser> { it.activeDevices }
+            Expiry -> compareBy<AttachedUser> { it.expiresAt == null }.thenBy { it.expiresAt }
+            Status -> compareBy<AttachedUser> { it.deactivated == null }.thenBy { it.deactivated }
+        }
+        // Nullable descending comparisons keep nulls last; ascending comparisons explicitly do so.
+        return users.sortedWith(primary.then(byName))
+    }
+}
+
+enum class AttachedUserFilter {
+    All, Bound, Active;
+
+    fun matches(user: AttachedUser): Boolean = when (this) {
+        All -> true
+        Bound -> user.deviceIds?.isNotEmpty() == true
+        Active -> user.activeDevices?.let { it > 0 } == true
+    }
+
+    fun unknown(user: AttachedUser): Boolean = when (this) {
+        All -> false
+        Bound -> user.deviceIds == null
+        Active -> user.activeDevices == null
     }
 }
 

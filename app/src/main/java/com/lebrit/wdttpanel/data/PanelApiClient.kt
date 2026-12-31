@@ -1,6 +1,9 @@
 package com.lebrit.wdttpanel.data
 
 import com.lebrit.wdttpanel.model.ServerProfile
+import com.lebrit.wdttpanel.model.AttachedCapabilities
+import com.lebrit.wdttpanel.model.AttachedOverview
+import com.lebrit.wdttpanel.model.AttachedUser
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
@@ -131,6 +134,15 @@ class PanelApiClient internal constructor(trustClient: OkHttpClient) {
     suspend fun attachedUsers(profile: ServerProfile): JsonObject =
         request(profile = profile, route = "attached/users").jsonObject
 
+    internal suspend fun readAttachedSnapshot(profile: ServerProfile): AttachedRead {
+        val capabilities = AttachedCapabilities.parse(attachedCapabilities(profile))
+        val overview = AttachedOverview.parse(attachedOverview(profile))
+        val users = if (overview.adminApiReachable == true && capabilities.permits("list")) {
+            AttachedUser.parseList(attachedUsers(profile))
+        } else null
+        return AttachedRead(capabilities, overview, users)
+    }
+
     suspend fun attachedUserAction(profile: ServerProfile, action: String, payload: JsonObject): JsonObject {
         require(action in setOf("create", "update", "activate", "deactivate", "delete", "unbind-device", "profile"))
         return request(profile, "attached/users/$action", "POST", payload).jsonObject
@@ -220,11 +232,11 @@ class PanelApiClient internal constructor(trustClient: OkHttpClient) {
             if (it.code in 300..399) throw AttachedTransportException("Перенаправление запрещено; укажите точный адрес панели")
             val text = it.body.string()
             val root = runCatching { json.parseToJsonElement(text).jsonObject }
-                .getOrElse { throw ApiException("Сервер вернул не JSON: HTTP ${response.code}") }
+                .getOrElse { throw ApiException("Сервер вернул не JSON: HTTP ${response.code}", response.code) }
             val ok = root["ok"]?.jsonPrimitive?.booleanOrNull ?: it.isSuccessful
             if (!it.isSuccessful || !ok) {
                 val error = root.text("error").ifBlank { "HTTP ${it.code}" }
-                throw ApiException(error)
+                throw ApiException(error, it.code)
             }
             root["result"] ?: root
         }
@@ -268,7 +280,9 @@ data class LoginResult(
     val version: String,
 )
 
-class ApiException(message: String) : RuntimeException(message)
+class ApiException(message: String, val httpStatus: Int? = null) : RuntimeException(message)
+
+internal data class AttachedRead(val capabilities: AttachedCapabilities, val overview: AttachedOverview, val users: List<AttachedUser>?)
 
 class AttachedTransportException(message: String) : RuntimeException(message)
 
