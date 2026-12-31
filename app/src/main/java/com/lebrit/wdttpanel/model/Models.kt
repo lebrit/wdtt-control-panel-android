@@ -13,10 +13,13 @@ data class ServerProfile(
     val allowInsecureTls: Boolean = false,
     val alertsEnabled: Boolean = true,
     val version: String = "",
+    val deploymentMode: String = "",
     val lastStatus: ConnectionStatus = ConnectionStatus.Unknown,
     val lastCheckedAt: Long = 0L,
     val lastLatencyMs: Long = 0L,
-)
+) {
+    override fun toString(): String = "ServerProfile(credentials=redacted)"
+}
 
 @Serializable
 data class StoredState(
@@ -43,21 +46,21 @@ enum class ConnectionStatus {
 }
 
 data class OverviewSummary(
-    val active: Int = 0,
-    val total: Int = 0,
-    val users: Int = 0,
-    val devices: Int = 0,
-    val onlineDevices: Int = 0,
-    val uploadGb: String = "0",
-    val downloadGb: String = "0",
+    val active: Int? = null,
+    val total: Int? = null,
+    val users: Int? = null,
+    val devices: Int? = null,
+    val onlineDevices: Int? = null,
+    val uploadGb: String? = null,
+    val downloadGb: String? = null,
     val nat: String = "",
     val uptime: String = "",
     val cpuPercent: String = "-",
     val memoryPercent: String = "-",
     val diskPercent: String = "-",
-    val serviceActive: Boolean = false,
-    val serviceExists: Boolean = false,
-    val binaryExists: Boolean = false,
+    val serviceActive: Boolean? = null,
+    val serviceExists: Boolean? = null,
+    val binaryExists: Boolean? = null,
     val ipForward: String = "",
     val publicHost: String = "",
     val tlsMode: String = "",
@@ -98,9 +101,12 @@ data class UserSummary(
     val trafficExtraRemainingBytes: Long = 0L,
     val quotaExhausted: Boolean = false,
     val personalUrl: String = "",
+    val rawPort: Int? = null,
+    val directPort: Int? = null,
 ) {
+    override fun toString(): String = "UserSummary(credentials=redacted)"
     val displayName: String
-        get() = label.ifBlank { password }
+        get() = label.ifBlank { "Без имени" }
 
     val bound: Boolean
         get() = deviceId.isNotBlank()
@@ -147,7 +153,13 @@ data class QwdttProfile(
     val port: Int,
     val password: String,
     val source: String = "local",
-)
+    val rawPort: Int? = null,
+    val directPort: Int? = null,
+    val wgPort: Int = 56001,
+    val diagnosticsKey: String = "",
+) {
+    override fun toString(): String = "QwdttProfile(credentials=redacted)"
+}
 
 data class QwdttSubscription(
     val name: String = "WDTT",
@@ -215,7 +227,9 @@ data class LogsMeta(
 data class GeneratedLinks(
     val title: String,
     val links: String,
-)
+) {
+    override fun toString(): String = "GeneratedLinks(credentials=redacted)"
+}
 
 enum class UserBulkAction {
     Activate,
@@ -253,6 +267,10 @@ data class AppUiState(
     val themeMode: AppThemeMode = AppThemeMode.System,
     val selectedTab: AppTab = AppTab.Servers,
     val overview: OverviewSummary? = null,
+    val attachedOverview: AttachedOverview? = null,
+    val attachedCapabilities: AttachedCapabilities? = null,
+    val attachedUsers: List<AttachedUser>? = null,
+    val attachedProfile: QwdttProfile? = null,
     val users: List<UserSummary> = emptyList(),
     val favoriteUsers: Set<String> = emptySet(),
     val userHistory: Map<String, List<UserHistoryPoint>> = emptyMap(),
@@ -269,4 +287,6 @@ data class AppUiState(
 ) {
     val activeServer: ServerProfile?
         get() = servers.firstOrNull { it.id == activeServerId }
+    val attached: Boolean get() = activeServer?.deploymentMode == "attached"
+    val deploymentKnown: Boolean get() = activeServer?.deploymentMode?.let { it == "legacy" || it == "attached" } == true
 }

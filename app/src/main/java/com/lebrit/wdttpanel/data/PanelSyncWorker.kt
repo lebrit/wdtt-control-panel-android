@@ -25,9 +25,19 @@ class PanelSyncWorker(
         stored.servers.forEach { server ->
             runCatching {
                 val authed = authenticate(server)
+                val info = api.info(authed)
+                val mode = info["mode"]?.jsonPrimitive?.content.orEmpty()
+                if (mode == "attached") {
+                    val overview = api.attachedOverview(authed)
+                    if (server.alertsEnabled && overview["admin_api_reachable"]?.jsonPrimitive?.booleanOrNull == false) {
+                        NotificationHelper.notify(applicationContext, "WDTT: управление недоступно", "${server.name}: native API не отвечает; статус туннеля неизвестен")
+                    }
+                    return@runCatching
+                }
+                if (mode.isNotBlank() && mode != "legacy") return@runCatching
                 val overview = api.overview(authed)
                 val service = overview["service"]?.jsonObject ?: JsonObject(emptyMap())
-                if (server.alertsEnabled && service["active"]?.jsonPrimitive?.booleanOrNull != true) {
+                if (server.alertsEnabled && service["active"]?.jsonPrimitive?.booleanOrNull == false) {
                     NotificationHelper.notify(
                         applicationContext,
                         "WDTT остановлен",
@@ -39,7 +49,7 @@ class PanelSyncWorker(
                     NotificationHelper.notify(
                         applicationContext,
                         "WDTT сервер недоступен",
-                        "${server.name}: ${error.message ?: "ошибка проверки"}",
+                        "${server.name}: ошибка проверки; состояние туннеля неизвестно",
                     )
                 }
             }

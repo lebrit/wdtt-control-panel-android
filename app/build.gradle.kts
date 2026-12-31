@@ -27,8 +27,8 @@ android {
         applicationId = "com.lebrit.wdttpanel"
         minSdk = 26
         targetSdk = 36
-        versionCode = 20
-        versionName = "0.5.1"
+        versionCode = 21
+        versionName = "0.6.0"
     }
 
     signingConfigs {
@@ -71,5 +71,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
 
+    testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

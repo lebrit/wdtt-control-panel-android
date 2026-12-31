@@ -68,6 +68,20 @@ class PanelApiClient {
     suspend fun overview(profile: ServerProfile): JsonObject =
         request(profile = profile, route = "overview").jsonObject
 
+    suspend fun attachedCapabilities(profile: ServerProfile): JsonObject =
+        request(profile = profile, route = "attached/capabilities").jsonObject
+
+    suspend fun attachedOverview(profile: ServerProfile): JsonObject =
+        request(profile = profile, route = "attached/overview").jsonObject
+
+    suspend fun attachedUsers(profile: ServerProfile): JsonObject =
+        request(profile = profile, route = "attached/users").jsonObject
+
+    suspend fun attachedUserAction(profile: ServerProfile, action: String, payload: JsonObject): JsonObject {
+        require(action in setOf("create", "update", "activate", "deactivate", "delete", "unbind-device", "profile"))
+        return request(profile, "attached/users/$action", "POST", payload).jsonObject
+    }
+
     suspend fun users(profile: ServerProfile): JsonObject =
         request(profile = profile, route = "users").jsonObject
 

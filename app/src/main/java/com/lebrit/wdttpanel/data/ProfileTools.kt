@@ -46,25 +46,33 @@ object ProfileTools {
             port = ports.getOrElse(2) { "9000" }.toIntOrNull() ?: 9000,
             password = user.password,
             source = server.name,
+            wgPort = ports.getOrElse(1) { "56001" }.toIntOrNull()?.validPort() ?: 56001,
+            rawPort = user.rawPort?.validPort(),
+            directPort = user.directPort?.validPort(),
         )
     }
 
     fun wdttLink(profile: QwdttProfile): String {
         val peer = profile.peer.substringBeforeLast(":")
         val dtlsPort = profile.peer.substringAfterLast(":", "56000")
-        return listOf("wdtt://$peer", dtlsPort, "56001", profile.port.toString(), profile.password, profile.hashes)
+        return listOf("wdtt://$peer", dtlsPort, profile.wgPort.toString(), profile.port.toString(), profile.password, profile.hashes)
             .joinToString(":")
     }
 
     fun qwdttLink(profile: QwdttProfile): String {
-        val params = mapOf(
+        val params = buildMap {
+            putAll(mapOf(
             "name" to profile.name,
             "peer" to profile.peer,
             "hashes" to profile.hashes,
             "workers" to profile.workers.toString(),
             "port" to profile.port.toString(),
             "pass" to profile.password,
-        ).entries.joinToString("&") { (key, value) ->
+            ))
+            profile.rawPort?.validPort()?.let { put("raw", it.toString()) }
+            profile.directPort?.validPort()?.let { put("direct", it.toString()) }
+            if (profile.diagnosticsKey.isNotBlank()) put("dk", profile.diagnosticsKey)
+        }.entries.joinToString("&") { (key, value) ->
             "$key=${URLEncoder.encode(value, Charsets.UTF_8.name())}"
         }
         return "qwdtt://config?$params"
@@ -104,16 +112,15 @@ object ProfileTools {
         val hints = mapOf(EncodeHintType.MARGIN to 1)
         val matrix = QRCodeWriter().encode(value, BarcodeFormat.QR_CODE, size, size, hints)
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        for (x in 0 until size) {
-            for (y in 0 until size) {
-                bitmap.setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
-            }
+        val pixels = IntArray(size * size) { index ->
+            if (matrix[index % size, index / size]) Color.BLACK else Color.WHITE
         }
+        bitmap.setPixels(pixels, 0, size, 0, 0, size, size)
         return bitmap
     }
 
     private fun parseWdtt(value: String): QwdttProfile {
-        val parts = value.removePrefix("wdtt://").split(":")
+        val parts = value.substring(7).split(":")
         val host = parts.getOrElse(0) { "" }
         val dtls = parts.getOrElse(1) { "56000" }
         val port = parts.getOrElse(3) { "9000" }.toIntOrNull() ?: 9000
@@ -127,6 +134,7 @@ object ProfileTools {
             port = port,
             password = password,
             source = "import",
+            wgPort = parts.getOrElse(2) { "56001" }.toIntOrNull()?.validPort() ?: 56001,
         )
     }
 
@@ -148,6 +156,9 @@ object ProfileTools {
             port = params["port"]?.toIntOrNull() ?: params["listenPort"]?.toIntOrNull() ?: 9000,
             password = params["pass"] ?: params["password"] ?: "",
             source = "import",
+            rawPort = (params["raw"] ?: params["rawPort"])?.toIntOrNull()?.validPort(),
+            directPort = (params["direct"] ?: params["directPort"])?.toIntOrNull()?.validPort(),
+            diagnosticsKey = params["dk"].orEmpty(),
         )
     }
 
@@ -166,6 +177,10 @@ object ProfileTools {
             port = root.int("port", root.int("listenPort", 9000)),
             password = root.text("password").ifBlank { root.text("pass") },
             source = "import",
+            rawPort = root.optionalPort("rawPort", "raw", "raw_port"),
+            directPort = root.optionalPort("directPort", "direct", "direct_port"),
+            wgPort = root.optionalPort("wgPort", "wg_port") ?: 56001,
+            diagnosticsKey = root.text("diagKey").ifBlank { root.text("dk") },
         )
     }
 
@@ -177,7 +192,38 @@ object ProfileTools {
             put("workers", profile.workers)
             put("port", profile.port)
             put("password", profile.password)
+            profile.rawPort?.validPort()?.let { put("rawPort", it) }
+            profile.directPort?.validPort()?.let { put("directPort", it) }
+            if (profile.wgPort != 56001) put("wgPort", profile.wgPort)
+            if (profile.diagnosticsKey.isNotBlank()) put("diagKey", profile.diagnosticsKey)
         }
+
+    /** Server subscription uses same supported import aliases; credentials never appear in errors. */
+    fun subscriptionProfile(element: JsonElement, source: String): QwdttProfile? =
+        parseJsonProfileOrNull(element)?.copy(source = source)
+
+    /** Only an explicit attached-mode profile export may enter this path. Never preserve shared diag key. */
+    fun attachedProfile(root: JsonObject, expectedId: String? = null): QwdttProfile {
+        require(expectedId == null || root.text("id") == expectedId) { "Профиль другого пользователя" }
+        val link = root.text("qwdtt_url")
+        require(link.startsWith("qwdtt://config?", ignoreCase = true)) { "Некорректный qWDTT-профиль" }
+        val parsed = runCatching { parseQwdtt(link) }.getOrNull()
+            ?: throw IllegalArgumentException("Некорректный qWDTT-профиль")
+        require(parsed.peer.isNotBlank() && parsed.password.isNotBlank()) { "Профиль неполный" }
+        val raw = root.optionalPort("rawPort", "raw_port")
+        val direct = root.optionalPort("directPort", "direct_port")
+        return parsed.copy(
+            source = "attached",
+            rawPort = raw ?: parsed.rawPort,
+            directPort = direct ?: parsed.directPort,
+            diagnosticsKey = "",
+        )
+    }
+
+    private fun Int.validPort(): Int? = takeIf { it in 1..65535 }
+
+    private fun JsonObject.optionalPort(vararg keys: String): Int? =
+        keys.firstNotNullOfOrNull { key -> (this[key] as? JsonPrimitive)?.intOrNull?.validPort() }
 
     private fun decodeBase64OrSelf(value: String): String {
         return runCatching {

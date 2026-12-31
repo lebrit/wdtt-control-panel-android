@@ -107,6 +107,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -129,6 +131,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lebrit.wdttpanel.data.NotificationHelper
@@ -195,8 +199,8 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(launchImport) {
                     if (!launchImport.isNullOrBlank()) viewModel.importProfiles(launchImport)
                 }
-                LaunchedEffect(state.selectedTab, state.activeServerId) {
-                    if (state.selectedTab == AppTab.Users && state.activeServerId != null) {
+                LaunchedEffect(state.selectedTab, state.activeServerId, state.activeServer?.deploymentMode) {
+                    if (state.selectedTab == AppTab.Users && state.activeServer?.deploymentMode == "legacy") {
                         viewModel.refreshUsers()
                         while (true) {
                             delay(10_000)
@@ -227,21 +231,37 @@ private fun WdttTheme(themeMode: AppThemeMode, content: @Composable () -> Unit) 
     }
     val scheme = if (dark) {
         darkColorScheme(
-            primary = Color(0xFF7DD3FC),
-            secondary = Color(0xFF5EEAD4),
-            tertiary = Color(0xFFFBBF24),
-            background = Color(0xFF0F172A),
-            surface = Color(0xFF111827),
-            surfaceVariant = Color(0xFF1F2937),
+            primary = Color(0xFF9AC6FF),
+            onPrimary = Color(0xFF06325D),
+            primaryContainer = Color(0xFF183D66),
+            onPrimaryContainer = Color(0xFFD8E9FF),
+            secondary = Color(0xFF69DCC9),
+            secondaryContainer = Color(0xFF164C47),
+            onSecondaryContainer = Color(0xFFCBFAF2),
+            tertiary = Color(0xFFFFCD82),
+            background = Color(0xFF091624),
+            surface = Color(0xFF122235),
+            surfaceVariant = Color(0xFF20344A),
+            onSurface = Color(0xFFE7F0F8),
+            onSurfaceVariant = Color(0xFFB8CADA),
+            outlineVariant = Color(0xFF32475D),
         )
     } else {
         lightColorScheme(
-            primary = Color(0xFF2563EB),
-            secondary = Color(0xFF0F766E),
-            tertiary = Color(0xFFD97706),
-            background = Color(0xFFF4F7FB),
+            primary = Color(0xFF195B9B),
+            onPrimary = Color.White,
+            primaryContainer = Color(0xFFD9EBFF),
+            onPrimaryContainer = Color(0xFF153652),
+            secondary = Color(0xFF14786B),
+            secondaryContainer = Color(0xFFD5F5EC),
+            onSecondaryContainer = Color(0xFF184D46),
+            tertiary = Color(0xFF8F511D),
+            background = Color(0xFFF2F6FB),
             surface = Color(0xFFFFFFFF),
-            surfaceVariant = Color(0xFFE5E7EB),
+            surfaceVariant = Color(0xFFE5EDF5),
+            onSurface = Color(0xFF142B3E),
+            onSurfaceVariant = Color(0xFF435E72),
+            outlineVariant = Color(0xFFD0DCE7),
         )
     }
     MaterialTheme(colorScheme = scheme, content = content)
@@ -265,13 +285,15 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
                 title = {
                     Column {
                         Text("WDTT Panel", fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = state.activeServer?.name ?: "Нет активного сервера",
+                            text = state.activeServer?.let { if (state.attached) "${it.name} · attached" else it.name } ?: "Нет активного сервера",
                             style = MaterialTheme.typography.labelMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -298,10 +320,19 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
             )
         },
         bottomBar = {
-            NavigationBar {
-                tabItems().forEach { item ->
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                val visibleTabs = tabItems().filter {
+                    when {
+                        state.attached -> it.tab in setOf(AppTab.Dashboard, AppTab.Users, AppTab.Settings, AppTab.Servers)
+                        !state.deploymentKnown -> it.tab in setOf(AppTab.Dashboard, AppTab.Servers)
+                        else -> true
+                    }
+                }
+                visibleTabs.forEach { item ->
                     NavigationBarItem(
                         selected = state.selectedTab == item.tab,
+                        alwaysShowLabel = visibleTabs.size <= 4,
+                        colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer),
                         onClick = { viewModel.selectTab(item.tab) },
                         icon = { Icon(item.icon, contentDescription = item.label) },
                         label = { Text(item.label, maxLines = 1) },
@@ -323,6 +354,30 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
                         showServerDialog = true
                     },
                 )
+                state.attached && state.selectedTab == AppTab.Dashboard -> AttachedDashboard(state) { viewModel.selectTab(AppTab.Users) }
+                state.attached && state.selectedTab == AppTab.Users -> AttachedUsersScreen(state, viewModel::attachedUserAction)
+                state.attached && state.selectedTab == AppTab.Settings -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item { AppearanceCard(state.themeMode, viewModel::setThemeMode) }
+                    item {
+                        Card(shape = RoundedCornerShape(16.dp)) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Подключённый режим", style = MaterialTheme.typography.titleLarge)
+                                Text("Системные команды, Telegram, журналы и очистка не предоставляются native API этого сервера. Настройки оформления остаются локальными.")
+                            }
+                        }
+                    }
+                }
+                !state.deploymentKnown && state.selectedTab != AppTab.Servers -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Режим сервера пока не подтверждён", style = MaterialTheme.typography.titleLarge)
+                        Text("Обновите подключение; системные действия скрыты до проверки.")
+                        OutlinedButton(onClick = viewModel::refresh, enabled = !state.loading) { Text("Обновить") }
+                    }
+                }
+                state.attached && state.selectedTab !in setOf(AppTab.Dashboard, AppTab.Users, AppTab.Settings, AppTab.Servers) -> AttachedDashboard(state) { viewModel.selectTab(AppTab.Users) }
                 state.selectedTab == AppTab.Dashboard -> DashboardScreen(
                     state = state,
                     onSwitch = viewModel::switchServer,
@@ -402,7 +457,7 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 16.dp),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(14.dp),
                     tonalElevation = 3.dp,
                 ) {
                     Row(
@@ -416,6 +471,10 @@ private fun WdttApp(state: AppUiState, viewModel: WdttViewModel) {
                 }
             }
         }
+    }
+
+    state.attachedProfile?.let { profile ->
+        if (state.attached) QrDialog(profile, viewModel::clearAttachedProfile)
     }
 
     if (showServerDialog) {
@@ -547,25 +606,26 @@ private fun DashboardScreen(
     onAddServer: () -> Unit,
     onOpenTab: (AppTab) -> Unit,
 ) {
+    val overview = state.overview.takeIf { state.activeServer?.lastStatus == ConnectionStatus.Online }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
             ServerHero(
                 activeServer = state.activeServer,
                 servers = state.servers,
-                overview = state.overview,
+                overview = overview,
                 onSwitch = onSwitch,
                 onAddServer = onAddServer,
             )
         }
         item { CommandCenterPanel(state = state, onOpenTab = onOpenTab) }
-        item { MetricGrid(overview = state.overview) }
-        item { ResourcePanel(overview = state.overview) }
-        item { ServicePanel(overview = state.overview, onService = onService) }
-        item { HealthPanel(overview = state.overview) }
+        item { MetricGrid(overview = overview) }
+        item { ResourcePanel(overview = overview) }
+        item { ServicePanel(overview = overview, onService = onService) }
+        item { HealthPanel(overview = overview) }
     }
 }
 
@@ -578,7 +638,7 @@ private fun ServerHero(
     onAddServer: () -> Unit,
 ) {
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -675,7 +735,7 @@ private fun CommandCenterPanel(state: AppUiState, onOpenTab: (AppTab) -> Unit) {
     val unboundCount = users.count { !it.bound }
     val offlineServers = state.servers.count { it.lastStatus == ConnectionStatus.Offline }
     val insights = buildList {
-        if (state.overview?.serviceActive == false) {
+        if (state.activeServer?.lastStatus == ConnectionStatus.Online && state.overview?.serviceActive == false) {
             add(DashboardInsight("WDTT", "остановлен", Icons.Default.Warning, InsightTone.Warning))
         }
         if (attentionCount > 0) {
@@ -691,12 +751,14 @@ private fun CommandCenterPanel(state: AppUiState, onOpenTab: (AppTab) -> Unit) {
             add(DashboardInsight("Серверы", "$offlineServers офлайн", Icons.Default.Storage, InsightTone.Warning))
         }
         if (isEmpty()) {
-            add(DashboardInsight("Состояние", "спокойно", Icons.Default.CheckCircle, InsightTone.Good))
+            if (state.activeServer?.lastStatus == ConnectionStatus.Online && state.overview?.serviceActive == true)
+                add(DashboardInsight("Состояние", "сервис отвечает", Icons.Default.CheckCircle, InsightTone.Good))
+            else add(DashboardInsight("Состояние", "не проверено", Icons.Default.Warning, InsightTone.Normal))
         }
     }
 
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -730,7 +792,7 @@ private fun DashboardInsightPill(insight: DashboardInsight) {
         InsightTone.Normal -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         color = color,
         contentColor = contentColor,
     ) {
@@ -761,11 +823,11 @@ private fun QuickRouteButton(icon: ImageVector, label: String, detail: String, o
 @Composable
 private fun MetricGrid(overview: OverviewSummary?) {
     val metrics = listOf(
-        Metric("Активные", overview?.let { "${it.active}/${it.total}" } ?: "-", Icons.Default.Wifi),
-        Metric("Пользователи", overview?.users?.toString() ?: "-", Icons.Default.Groups),
-        Metric("Устройства", overview?.let { "${it.onlineDevices}/${it.devices}" } ?: "-", Icons.Default.Devices),
-        Metric("TX", overview?.let { "${it.uploadGb} GB" } ?: "-", Icons.Default.ArrowUpward),
-        Metric("RX", overview?.let { "${it.downloadGb} GB" } ?: "-", Icons.Default.ArrowDownward),
+        Metric("Активные", overview?.let { countPair(it.active,it.total) } ?: "—", Icons.Default.Wifi),
+        Metric("Пользователи", overview?.users?.toString() ?: "—", Icons.Default.Groups),
+        Metric("Устройства", overview?.let { countPair(it.onlineDevices,it.devices) } ?: "—", Icons.Default.Devices),
+        Metric("TX", overview?.uploadGb?.let { "$it GB" } ?: "—", Icons.Default.ArrowUpward),
+        Metric("RX", overview?.downloadGb?.let { "$it GB" } ?: "—", Icons.Default.ArrowDownward),
         Metric("NAT", overview?.nat?.ifBlank { "-" } ?: "-", Icons.Default.Dns),
     )
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -783,7 +845,7 @@ private fun MetricGrid(overview: OverviewSummary?) {
 private fun MetricTile(metric: Metric, modifier: Modifier = Modifier) {
     Card(
         modifier = modifier,
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -816,7 +878,7 @@ private fun MetricTile(metric: Metric, modifier: Modifier = Modifier) {
 @Composable
 private fun ResourcePanel(overview: OverviewSummary?) {
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -838,19 +900,19 @@ private fun ResourceMeter(label: String, rawPercent: String, icon: ImageVector) 
             Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
             Text(percentLabel(rawPercent), style = MaterialTheme.typography.labelMedium)
         }
-        LinearProgressIndicator(
-            progress = { fraction },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(8.dp),
-        )
+        if (rawPercent.replace("%", "").replace(",", ".").trim().toFloatOrNull() != null) {
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier.fillMaxWidth().height(8.dp),
+            )
+        } else Text("Данные не получены", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
 private fun ServicePanel(overview: OverviewSummary?, onService: (String) -> Unit) {
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -860,7 +922,7 @@ private fun ServicePanel(overview: OverviewSummary?, onService: (String) -> Unit
                 Spacer(Modifier.weight(1f))
                 AssistChip(
                     onClick = {},
-                    label = { Text(if (overview?.serviceActive == true) "Работает" else "Остановлен") },
+                    label = { Text(when(overview?.serviceActive) { true -> "Работает"; false -> "Остановлен"; null -> "Неизвестно" }) },
                     leadingIcon = {
                         Icon(
                             if (overview?.serviceActive == true) Icons.Default.CheckCircle else Icons.Default.Warning,
@@ -871,17 +933,17 @@ private fun ServicePanel(overview: OverviewSummary?, onService: (String) -> Unit
                 )
             }
             FlowStatusRow {
-                FilledTonalButton(onClick = { onService("start") }) {
+                FilledTonalButton(onClick = { onService("start") }, enabled = overview?.serviceExists == true) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text("Запуск")
                 }
-                FilledTonalButton(onClick = { onService("restart") }) {
+                FilledTonalButton(onClick = { onService("restart") }, enabled = overview?.serviceExists == true) {
                     Icon(Icons.Default.RestartAlt, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text("Рестарт")
                 }
-                OutlinedButton(onClick = { onService("stop") }) {
+                OutlinedButton(onClick = { onService("stop") }, enabled = overview?.serviceExists == true) {
                     Icon(Icons.Default.Stop, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text("Стоп")
@@ -894,16 +956,16 @@ private fun ServicePanel(overview: OverviewSummary?, onService: (String) -> Unit
 @Composable
 private fun HealthPanel(overview: OverviewSummary?) {
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SectionTitle(Icons.Default.Security, "Проверки")
             FlowStatusRow {
-                HealthPill("systemd", overview?.serviceExists == true)
-                HealthPill("wdtt-server", overview?.binaryExists == true)
-                HealthPill("IPv4 forwarding", overview?.ipForward == "1")
+                HealthPill("systemd", overview?.serviceExists)
+                HealthPill("wdtt-server", overview?.binaryExists)
+                HealthPill("IPv4 forwarding", overview?.ipForward?.takeIf { it.isNotBlank() }?.let { it == "1" })
                 if (!overview?.tlsMode.isNullOrBlank()) StatusPill(Icons.Default.Key, overview?.tlsMode.orEmpty())
                 if ((overview?.httpsPort ?: 443) != 443) StatusPill(Icons.Default.Security, "HTTPS ${overview?.httpsPort}")
             }
@@ -1194,7 +1256,7 @@ private fun UserQuickSlices(
         UserQuickSlice(UserFilter.Unbound, "Без устройства", users.count { !it.bound }, Icons.Default.LinkOff),
     )
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -1228,7 +1290,7 @@ private fun UserQuickSliceCard(
         modifier = Modifier
             .width(126.dp)
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         color = container,
         contentColor = content,
         border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)) else null,
@@ -1256,7 +1318,7 @@ private fun UserControls(
     totalCount: Int,
 ) {
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -1305,7 +1367,7 @@ private fun BulkActionPanel(
     onClear: () -> Unit,
 ) {
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1375,10 +1437,10 @@ private fun UserCard(
     onQr: (QwdttProfile) -> Unit,
     onOpenProfiles: () -> Unit,
 ) {
-    val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    var showPassword by remember(user.password) { mutableStateOf(false) }
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -1414,7 +1476,7 @@ private fun UserCard(
                 HorizontalDivider()
 
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                 ) {
                     Row(
@@ -1425,15 +1487,16 @@ private fun UserCard(
                         Column(Modifier.weight(1f)) {
                             Text("Пароль", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                user.password,
+                                "••••••••",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontFamily = FontFamily.Monospace,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        TextButton(onClick = { showPassword = true }) { Text("Показать") }
                         FilledIconButton(onClick = {
-                            clipboard.setText(AnnotatedString(user.password))
+                            copySensitiveText(context, user.password)
                             Toast.makeText(context, "Пароль скопирован", Toast.LENGTH_SHORT).show()
                         }) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Скопировать пароль")
@@ -1482,7 +1545,7 @@ private fun UserCard(
 
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (user.ports.isNotBlank()) CopyablePill(Icons.Default.Tune, user.ports)
-                    if (user.vkHash.isNotBlank()) CopyablePill(Icons.Default.Key, user.vkHash)
+                    if (user.vkHash.isNotBlank()) AssistChip(onClick = { copySensitiveText(context, user.vkHash); Toast.makeText(context, "VK-хеш скопирован", Toast.LENGTH_SHORT).show() }, label = { Text("Копировать VK-хеш") }, leadingIcon = { Icon(Icons.Default.Key, null, modifier = Modifier.size(18.dp)) })
                     StatusPill(Icons.Default.History, activityLabel(user.lastActivityAt))
                     if (user.lastHandshake > 0 && user.lastHandshake != user.lastActivityAt) {
                         StatusPill(Icons.Default.Refresh, handshakeLabel(user.lastHandshake))
@@ -1506,7 +1569,7 @@ private fun UserCard(
                     }
                     if (user.personalUrl.isNotBlank()) {
                         TextButton(onClick = {
-                            clipboard.setText(AnnotatedString(user.personalUrl))
+                            copySensitiveText(context, user.personalUrl)
                             Toast.makeText(context, "Личная ссылка скопирована", Toast.LENGTH_SHORT).show()
                         }) { Text("Личная ссылка") }
                     }
@@ -1537,6 +1600,7 @@ private fun UserCard(
             }
         }
     }
+    if (showPassword) GeneratedLinksDialog(GeneratedLinks("Пароль пользователя", user.password)) { showPassword = false }
 }
 
 @Composable
@@ -1720,7 +1784,7 @@ private fun ProfileListControls(
     onCollapse: () -> Unit,
 ) {
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -1825,7 +1889,7 @@ private fun AppearanceCard(
     onThemeMode: (AppThemeMode) -> Unit,
 ) {
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -1855,7 +1919,7 @@ private fun TelegramSettingsCard(
     var adminId by remember(settings.adminId) { mutableStateOf(settings.adminId) }
     var botToken by remember(settings.botTokenSet, settings.botTokenHint) { mutableStateOf("") }
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -1926,7 +1990,7 @@ private fun VkHashTransferCard(
     val clipboard = LocalClipboardManager.current
     var showImport by remember { mutableStateOf(false) }
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -1984,7 +2048,7 @@ private fun CleanupCard(
         if (failedUnits) add("failed_units")
     }
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -2061,7 +2125,7 @@ private fun CleanupResultView(result: CleanupResult?) {
         }
         result.items.forEach { item ->
             Surface(
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -2137,7 +2201,7 @@ private fun SubscriptionCard(
     onCopyEndpoint: (String) -> Unit,
 ) {
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -2197,7 +2261,7 @@ private fun VkHashPanel(
         if (hashFilter.isBlank()) hashes else hashes.filter { it.contains(hashFilter.trim(), ignoreCase = true) }
     }
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -2329,7 +2393,7 @@ private fun HashLibraryRow(
     onDelete: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -2376,7 +2440,7 @@ private fun QwdttProfileCard(
     onDelete: (() -> Unit)?,
 ) {
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -2404,8 +2468,10 @@ private fun QwdttProfileCard(
                 FlowStatusRow {
                     CopyablePill(Icons.Default.Dns, profile.peer)
                     StatusPill(Icons.Default.Tune, "${profile.workers} потоков")
-                    StatusPill(Icons.Default.Storage, "порт ${profile.port}")
-                    if (profile.hashes.isNotBlank()) CopyablePill(Icons.Default.Key, profile.hashes)
+                    StatusPill(Icons.Default.Storage, "Локальный ${profile.port}")
+                    profile.rawPort?.let { StatusPill(Icons.Default.Tune, "Raw $it") }
+                    profile.directPort?.let { StatusPill(Icons.Default.Tune, "Direct $it") }
+                    if (profile.hashes.isNotBlank()) StatusPill(Icons.Default.Key, "VK-хеш задан")
                     if (user != null) StatusPill(Icons.Default.Speed, formatBytes(user.totalBytes))
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2501,24 +2567,34 @@ private fun ImportTextDialog(
 
 @Composable
 private fun QrDialog(profile: QwdttProfile, onDismiss: () -> Unit) {
+    val context = LocalContext.current
     val link = remember(profile) { ProfileTools.qwdttLink(profile) }
-    val bitmap = remember(link) { ProfileTools.qrBitmap(link) }
+    val bitmap = remember(link) { runCatching { ProfileTools.qrBitmap(link) }.getOrNull() }
     AlertDialog(
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         onDismissRequest = onDismiss,
         title = { Text(profile.name) },
         text = {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Image(
+                if (bitmap != null) Image(
                     bitmap = bitmap.asImageBitmap(),
-                    contentDescription = "QR",
-                    modifier = Modifier.size(260.dp),
-                )
-                Text(link, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                    contentDescription = "QR подключения",
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                ) else Text("QR не помещается. Скопируйте ссылку.")
+                Text(profile.peer, style = MaterialTheme.typography.bodyMedium)
+                profile.rawPort?.let { Text("Raw: $it. В qWDTT выберите Raw; для нестандартного порта включите ручные порты.", style = MaterialTheme.typography.bodySmall) }
+                profile.directPort?.let { Text("Direct: $it", style = MaterialTheme.typography.bodySmall) }
+                Text("QR и ссылка содержат личные данные подключения. Передавайте только владельцу профиля.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FilledTonalButton(onClick = { copySensitiveText(context, link); Toast.makeText(context, "Ссылка скопирована", Toast.LENGTH_SHORT).show() }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.ContentCopy, null); Spacer(Modifier.width(8.dp)); Text("Копировать qWDTT")
+                }
+                OutlinedButton(onClick = {
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage("net.qwdtt.client")) }
+                        .onFailure { copySensitiveText(context, link); Toast.makeText(context, "Клиент не найден, ссылка скопирована", Toast.LENGTH_SHORT).show() }
+                }, modifier = Modifier.fillMaxWidth()) { Text("Открыть в qWDTT") }
             }
         },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Закрыть") }
-        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
     )
 }
 
@@ -2558,7 +2634,7 @@ private fun LogsScreen(lines: List<String>, meta: LogsMeta, onLoad: (String, Int
         }
         item {
             Card(
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
@@ -2615,7 +2691,7 @@ private fun LogsScreen(lines: List<String>, meta: LogsMeta, onLoad: (String, Int
 @Composable
 private fun LogLine(line: String) {
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -2700,7 +2776,7 @@ private fun ServerCard(
     onAlertsChange: (Boolean) -> Unit,
 ) {
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
         ),
@@ -3136,7 +3212,7 @@ private fun AccessManagementDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                 ) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -3310,38 +3386,36 @@ private fun ToggleRow(label: String, checked: Boolean, onChecked: (Boolean) -> U
 
 @Composable
 private fun GeneratedLinksDialog(links: GeneratedLinks, onDismiss: () -> Unit) {
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    var reveal by remember(links) { mutableStateOf(false) }
     AlertDialog(
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         onDismissRequest = onDismiss,
         title = { Text(links.title) },
         text = {
-            OutlinedTextField(
-                value = links.links,
-                onValueChange = {},
-                readOnly = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 120.dp, max = 260.dp),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-            )
-        },
-        confirmButton = {
-            Button(onClick = { clipboard.setText(AnnotatedString(links.links)) }) {
-                Icon(Icons.Default.ContentCopy, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Копировать")
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Экспорт может содержать личные данные подключения. Копируйте только для доверенного получателя.")
+                TextButton(onClick = { reveal = !reveal }) { Text(if (reveal) "Скрыть содержимое" else "Показать содержимое") }
+                if (reveal) OutlinedTextField(
+                    value = links.links, onValueChange = {}, readOnly = true,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 260.dp),
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                )
             }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Закрыть") }
+        confirmButton = {
+            Button(onClick = { copySensitiveText(context, links.links); Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show() }) {
+                Icon(Icons.Default.ContentCopy, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Копировать")
+            }
         },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
     )
 }
 
 @Composable
 private fun EmptyCard(text: String) {
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -3424,7 +3498,7 @@ private fun UserConnectionPanel(
     val qwdttLink = remember(profile) { ProfileTools.qwdttLink(profile) }
 
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
     ) {
@@ -3437,9 +3511,9 @@ private fun UserConnectionPanel(
                 FilledTonalButton(
                     onClick = {
                         runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(qwdttLink)))
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(qwdttLink)).setPackage("net.qwdtt.client"))
                         }.onFailure {
-                            clipboard.setText(AnnotatedString(qwdttLink))
+                            copySensitiveText(context, qwdttLink)
                             Toast.makeText(context, "Клиент не найден, ссылка скопирована", Toast.LENGTH_SHORT).show()
                         }
                     },
@@ -3450,7 +3524,7 @@ private fun UserConnectionPanel(
                 }
                 OutlinedButton(
                     onClick = {
-                        clipboard.setText(AnnotatedString(qwdttLink))
+                        copySensitiveText(context, qwdttLink)
                         Toast.makeText(context, "qwdtt:// скопирована", Toast.LENGTH_SHORT).show()
                     },
                 ) {
@@ -3501,7 +3575,7 @@ private fun UserTrafficBreakdown(user: UserSummary) {
 @Composable
 private fun TrafficPair(title: String, icon: ImageVector, downBytes: Long, upBytes: Long) {
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
@@ -3554,7 +3628,7 @@ private fun MiniIndicator(icon: ImageVector, tint: Color, contentDescription: St
 @Composable
 private fun MiniMetric(icon: ImageVector, value: String) {
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.58f),
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
     ) {
@@ -3573,7 +3647,7 @@ private fun MiniMetric(icon: ImageVector, value: String) {
 @Composable
 private fun StatusExplanationCard(user: UserSummary, history: List<UserHistoryPoint>) {
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3613,16 +3687,16 @@ private fun UserHistoryPanel(history: List<UserHistoryPoint>) {
 }
 
 @Composable
-private fun HealthPill(label: String, ok: Boolean) {
+private fun HealthPill(label: String, ok: Boolean?) {
     AssistChip(
         onClick = {},
-        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        label = { Text(if (ok == null) "$label · ?" else label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         leadingIcon = {
             Icon(
-                if (ok) Icons.Default.CheckCircle else Icons.Default.Warning,
+                if (ok == true) Icons.Default.CheckCircle else Icons.Default.Warning,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
-                tint = if (ok) Color(0xFF16A34A) else MaterialTheme.colorScheme.tertiary,
+                tint = if (ok == true) Color(0xFF16A34A) else MaterialTheme.colorScheme.tertiary,
             )
         },
     )
@@ -3732,7 +3806,7 @@ private data class UserQuickSlice(
 
 private data class LogSource(val value: String, val label: String)
 
-private fun QwdttProfile.profileKey(): String = "$peer|$password|$hashes|$source"
+private fun QwdttProfile.profileKey(): String = "$peer|$password|$hashes|$source|$rawPort|$directPort|$wgPort"
 
 private fun QwdttProfile.matchesProfileSearch(query: String, user: UserSummary?): Boolean {
     val normalized = query.trim().lowercase(Locale.getDefault())
@@ -3953,6 +4027,8 @@ private fun percentFraction(value: String): Float =
         ?.div(100f)
         ?.coerceIn(0f, 1f)
         ?: 0f
+
+private fun countPair(first: Int?, second: Int?): String = "${first ?: "—"}/${second ?: "—"}"
 
 private fun percentLabel(value: String): String {
     val clean = value.trim()

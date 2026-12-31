@@ -11,3 +11,5 @@ signing/
 *.p12
 *.base64
 signing.properties
+
+.kotlin/

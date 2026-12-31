@@ -10,6 +10,10 @@ import com.lebrit.wdttpanel.data.SecureServerStore
 import com.lebrit.wdttpanel.model.AppTab
 import com.lebrit.wdttpanel.model.AppThemeMode
 import com.lebrit.wdttpanel.model.AppUiState
+import com.lebrit.wdttpanel.model.AttachedCapabilities
+import com.lebrit.wdttpanel.model.AttachedOverview
+import com.lebrit.wdttpanel.model.AttachedUser
+import com.lebrit.wdttpanel.model.AttachedUserInput
 import com.lebrit.wdttpanel.model.CleanupFile
 import com.lebrit.wdttpanel.model.CleanupItem
 import com.lebrit.wdttpanel.model.CleanupResult
@@ -75,7 +79,10 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTab(tab: AppTab) {
-        _state.update { it.copy(selectedTab = tab, message = null, error = null) }
+        _state.update {
+            if (it.attached && tab in setOf(AppTab.Profiles, AppTab.Logs)) it
+            else it.copy(selectedTab = tab, message = null, error = null)
+        }
     }
 
     fun clearMessages() {
@@ -99,7 +106,13 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(loading = true, error = null) }
             val result = runCatching {
                 val startedAt = now()
-                val authed = ensureAuthenticated(profile)
+                val mode = deploymentMode(api.info(profile))
+                val authed = ensureAuthenticated(profile.copy(deploymentMode = mode))
+                if (mode != profile.deploymentMode) replaceAndPersist(authed)
+                if (mode == "attached") {
+                    readAttached(authed, startedAt)
+                    return@runCatching
+                }
                 val overview = parseOverview(api.overview(authed))
                 val users = parseUsers(api.users(authed))
                 recordUserHistory(authed.id, users)
@@ -114,9 +127,13 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                 val checked = authed.copy(lastStatus = ConnectionStatus.Online, lastCheckedAt = now(), lastLatencyMs = latency)
                 replaceAndPersist(checked)
                 _state.update {
-                    it.copy(
+                    if (it.activeServerId != checked.id) it else it.copy(
                         loading = false,
                         overview = overview,
+                        attachedOverview = null,
+                        attachedCapabilities = null,
+                        attachedUsers = null,
+                        attachedProfile = null,
                         users = users,
                         favoriteUsers = favoritesFor(checked.id),
                         userHistory = historyFor(checked.id),
@@ -133,17 +150,101 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
             if (error != null) {
                 markServer(profile.id, ConnectionStatus.Offline)
                 _state.update {
-                    it.copy(
+                    if (it.activeServerId != profile.id) it else it.copy(
                         loading = false,
-                        error = error.message ?: "Не удалось обновить сервер",
+                        attachedOverview = null,
+                        attachedCapabilities = null,
+                        attachedUsers = null,
+                        attachedProfile = null,
+                        error = if (it.attached) "Не удалось получить данные attached" else error.message ?: "Не удалось обновить сервер",
                     )
                 }
             }
         }
     }
 
+    private fun deploymentMode(info: JsonObject): String =
+        when (val mode = info.text("mode")) {
+            "", "legacy" -> "legacy"
+            "attached" -> mode
+            else -> throw ApiException("Неизвестный режим сервера")
+        }
+
+    private suspend fun readAttached(profile: ServerProfile, startedAt: Long) {
+        val capabilities = AttachedCapabilities.parse(api.attachedCapabilities(profile))
+        val overview = runCatching { AttachedOverview.parse(api.attachedOverview(profile)) }.getOrNull()
+        val users = if (overview?.adminApiReachable == true && capabilities.permits("list")) {
+            runCatching { AttachedUser.parseList(api.attachedUsers(profile)) }.getOrNull()
+        } else null
+        val checked = profile.copy(lastStatus = ConnectionStatus.Online, lastCheckedAt = now(), lastLatencyMs = now() - startedAt)
+        replaceAndPersist(checked)
+        _state.update {
+            if (it.activeServerId != checked.id) it else it.copy(
+                loading = false,
+                overview = null,
+                attachedOverview = overview,
+                attachedCapabilities = capabilities,
+                attachedUsers = users,
+                users = emptyList(),
+                qwdttSubscription = null,
+                vkHashes = emptyList(),
+                logs = emptyList(),
+                logsMeta = LogsMeta(),
+                telegram = TelegramSettings(),
+                cleanup = null,
+                selectedTab = if (it.selectedTab in setOf(AppTab.Profiles, AppTab.Logs)) AppTab.Dashboard else it.selectedTab,
+                error = if (overview == null) "Статус native API не получен" else null,
+            )
+        }
+    }
+
+    /** Attached routes are selected only after explicit, verified capabilities. No fallback to legacy mutation. */
+    fun attachedUserAction(action: String, user: AttachedUser? = null, input: AttachedUserInput? = null, device: String? = null) {
+        val snapshot = _state.value
+        val profile = snapshot.activeServer ?: return
+        val capability = when (action) {
+            "profile" -> "export_profile"
+            "unbind-device" -> "unbind_device"
+            else -> action
+        }
+        if (!snapshot.attached || snapshot.loading || profile.lastStatus != ConnectionStatus.Online || now() - profile.lastCheckedAt !in 0L..120_000L || snapshot.attachedOverview?.adminApiReachable != true || snapshot.attachedCapabilities?.permits(capability) != true) return
+        if (action !in setOf("create", "update", "activate", "deactivate", "delete", "unbind-device", "profile")) return
+        if (action != "create" && (user == null || snapshot.attachedUsers?.any { it.id == user.id } != true)) return
+        if (action == "unbind-device" && (device == null || user?.deviceIds?.contains(device) != true)) return
+        if (action in setOf("create", "update") && input == null) return
+        val payload = input?.payload(user?.id) ?: buildJsonObject {
+            user?.id?.let { put("id", it) }
+            device?.let { put("device_id", it) }
+        }
+        _state.update { it.copy(loading = true, error = null, attachedProfile = null) }
+        viewModelScope.launch {
+            runCatching {
+                val authed = ensureAuthenticated(profile)
+                api.attachedUserAction(authed, action, payload)
+            }.onSuccess { result ->
+                if (_state.value.activeServerId != profile.id) return@onSuccess
+                if (action == "profile") {
+                    val exported = runCatching { ProfileTools.attachedProfile(result, user?.id) }.getOrNull()
+                    _state.update { it.copy(loading = false, attachedProfile = exported, error = if (exported == null) "Не удалось прочитать профиль" else null) }
+                } else {
+                    _state.update { it.copy(loading = false, message = "Изменения сохранены") }
+                    refresh()
+                }
+            }.onFailure {
+                if (_state.value.activeServerId == profile.id) {
+                    _state.update { current -> current.copy(loading = false, error = "Команда attached не выполнена; проверьте доступность и ограничения сервера") }
+                }
+            }
+        }
+    }
+
+    fun clearAttachedProfile() {
+        _state.update { it.copy(attachedProfile = null) }
+    }
+
     fun refreshUsers() {
         val profile = _state.value.activeServer ?: return
+        if (profile.deploymentMode != "legacy") return
         viewModelScope.launch {
             val result = runCatching {
                 val startedAt = now()
@@ -154,7 +255,7 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                 val checked = authed.copy(lastStatus = ConnectionStatus.Online, lastCheckedAt = now(), lastLatencyMs = now() - startedAt)
                 replaceAndPersist(checked)
                 _state.update {
-                    it.copy(
+                    if (it.activeServerId != checked.id) it else it.copy(
                         overview = overview,
                         users = users,
                         favoriteUsers = favoritesFor(checked.id),
@@ -364,7 +465,7 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             .onFailure { error ->
-                _state.update { it.copy(error = error.message ?: "Не удалось импортировать профиль") }
+                _state.update { it.copy(error = "Не удалось импортировать профиль") }
             }
     }
 
@@ -431,6 +532,7 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                 val checked = candidate.copy(
                     token = login.token,
                     version = version,
+                    deploymentMode = deploymentMode(info),
                     lastStatus = ConnectionStatus.Online,
                     lastCheckedAt = now(),
                 )
@@ -445,6 +547,15 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                         servers = nextServers,
                         activeServerId = checked.id,
                         selectedTab = AppTab.Dashboard,
+                        overview = null,
+                        attachedOverview = null,
+                        attachedCapabilities = null,
+                        attachedUsers = null,
+                        attachedProfile = null,
+                        users = emptyList(),
+                        qwdttSubscription = null,
+                        vkHashes = emptyList(),
+                        logs = emptyList(),
                         message = "Сервер подключён",
                     )
                 }
@@ -468,7 +579,16 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                     activeServerId = id,
                     selectedTab = AppTab.Dashboard,
                     overview = null,
+                    attachedOverview = null,
+                    attachedCapabilities = null,
+                    attachedUsers = null,
+                    attachedProfile = null,
                     users = emptyList(),
+                    qwdttSubscription = null,
+                    vkHashes = emptyList(),
+                    telegram = TelegramSettings(),
+                    cleanup = null,
+                    generatedLinks = null,
                     favoriteUsers = favoritesFor(id),
                     userHistory = historyFor(id),
                     logs = emptyList(),
@@ -493,8 +613,17 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                     servers = next,
                     activeServerId = active,
                     selectedTab = if (next.isEmpty()) AppTab.Servers else it.selectedTab,
-                    overview = if (active == null) null else it.overview,
-                    users = if (active == null) emptyList() else it.users,
+                    overview = null,
+                    attachedOverview = null,
+                    attachedCapabilities = null,
+                    attachedUsers = null,
+                    attachedProfile = null,
+                    users = emptyList(),
+                    qwdttSubscription = null,
+                    generatedLinks = null,
+                    vkHashes = emptyList(),
+                    telegram = TelegramSettings(),
+                    cleanup = null,
                     favoriteUsers = favoritesFor(active),
                     userHistory = historyFor(active),
                     logs = if (active == null) emptyList() else it.logs,
@@ -897,21 +1026,21 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
         val stats = root.obj("stats")
         val system = root.obj("system")
         return OverviewSummary(
-            active = stats.int("active"),
-            total = stats.int("total"),
-            users = root.int("users"),
-            devices = root.int("devices"),
-            onlineDevices = root.int("online_devices"),
-            uploadGb = stats.text("up_gb", "0"),
-            downloadGb = stats.text("down_gb", "0"),
+            active = stats.nullableInt("active"),
+            total = stats.nullableInt("total"),
+            users = root.nullableInt("users"),
+            devices = root.nullableInt("devices"),
+            onlineDevices = root.nullableInt("online_devices"),
+            uploadGb = stats["up_gb"].asTextOrNull()?.takeIf { it.isNotBlank() },
+            downloadGb = stats["down_gb"].asTextOrNull()?.takeIf { it.isNotBlank() },
             nat = stats.text("nat"),
             uptime = stats.text("uptime"),
             cpuPercent = system.text("cpu_percent", "-"),
             memoryPercent = system.obj("memory").text("percent", "-"),
             diskPercent = root.obj("disk").text("percent", "-"),
-            serviceActive = root.obj("service").bool("active"),
-            serviceExists = root.obj("service").bool("exists"),
-            binaryExists = root.obj("service").bool("binary"),
+            serviceActive = root.obj("service").nullableBool("active"),
+            serviceExists = root.obj("service").nullableBool("exists"),
+            binaryExists = root.obj("service").nullableBool("binary"),
             ipForward = root.obj("service").text("ip_forward"),
             publicHost = root.text("public_host"),
             tlsMode = root.text("tls_mode"),
@@ -957,6 +1086,8 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
                 trafficExtraRemainingBytes = obj.long("traffic_extra_remaining_bytes"),
                 quotaExhausted = obj.bool("quota_exhausted"),
                 personalUrl = obj.text("personal_url"),
+                rawPort = obj.int("raw_port").takeIf { it in 1..65535 },
+                directPort = obj.int("direct_port").takeIf { it in 1..65535 },
             )
         }
 
@@ -1050,16 +1181,7 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
             updatedAt = root.text("updatedAt"),
             trafficUsedMb = root.double("trafficUsedMb"),
             profiles = root.array("profiles").mapNotNull { item ->
-                val obj = item as? JsonObject ?: return@mapNotNull null
-                QwdttProfile(
-                    name = obj.text("name"),
-                    peer = obj.text("peer"),
-                    hashes = obj.text("hashes"),
-                    workers = obj.int("workers", 16),
-                    port = obj.int("port", 9000),
-                    password = obj.text("password"),
-                    source = root.text("subscriptionName", "server"),
-                )
+                ProfileTools.subscriptionProfile(item, root.text("subscriptionName", "server"))
             },
         )
 
@@ -1088,7 +1210,7 @@ class WdttViewModel(application: Application) : AndroidViewModel(application) {
     }
 }
 
-private fun QwdttProfile.qwdttKey(): String = "$peer|$password|$hashes"
+private fun QwdttProfile.qwdttKey(): String = "$peer|$password|$hashes|$rawPort|$directPort|$wgPort"
 
 private fun JsonObject.obj(key: String): JsonObject = objOrNull(key) ?: JsonObject(emptyMap())
 
@@ -1098,6 +1220,9 @@ private fun JsonObject.array(key: String): JsonArray = this[key] as? JsonArray ?
 
 private fun JsonObject.text(key: String, default: String = ""): String =
     this[key].asTextOrNull() ?: default
+
+private fun JsonObject.nullableInt(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
+private fun JsonObject.nullableBool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
 
 private fun JsonObject.int(key: String, default: Int = 0): Int =
     this[key]?.jsonPrimitive?.intOrNull ?: default
