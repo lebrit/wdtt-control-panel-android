@@ -4,6 +4,11 @@ import com.lebrit.wdttpanel.data.PanelApiClient
 import com.lebrit.wdttpanel.data.ProfileTools
 import com.lebrit.wdttpanel.model.*
 import com.sun.net.httpserver.HttpServer
+import com.sun.net.httpserver.HttpsServer
+import com.sun.net.httpserver.HttpsConfigurator
+import okhttp3.OkHttpClient
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import java.net.InetSocketAddress
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
@@ -80,7 +85,8 @@ class AttachedAndProfileTest {
 
     @Test fun explicitAttachedV1RoutesAndBearer() = runBlocking {
         val observed = CopyOnWriteArrayList<Triple<String,String,String?>>()
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val fixture = secureFixture()
+        val server = fixture.server
         server.createContext("/api/v1/") { exchange ->
             val route = exchange.requestURI.path.removePrefix("/api/v1/")
             val body = exchange.requestBody.bufferedReader().use { it.readText() }
@@ -100,8 +106,8 @@ class AttachedAndProfileTest {
         }
         server.start()
         try {
-            val p = ServerProfile("fake","Mock","http://127.0.0.1:${server.address.port}",token="synthetic")
-            val api = PanelApiClient()
+            val p = fixture.profile
+            val api = fixture.api
             assertEquals("attached", api.info(p)["mode"]?.jsonPrimitive?.content)
             assertTrue(AttachedCapabilities.parse(api.attachedCapabilities(p)).permits("list"))
             assertEquals(0, AttachedOverview.parse(api.attachedOverview(p)).users)
@@ -109,9 +115,163 @@ class AttachedAndProfileTest {
             val export = api.attachedUserAction(p,"profile",buildJsonObject { put("id",id) })
             assertEquals("fake",ProfileTools.attachedProfile(export,id).password)
             assertThrows(IllegalArgumentException::class.java) { ProfileTools.attachedProfile(export, "b".repeat(64)) }
-            assertEquals(listOf("info","attached/capabilities","attached/overview","attached/users","attached/users/profile"), observed.map { it.first })
-            assertNull(observed.first().third); assertTrue(observed.drop(1).all { it.third == "Bearer synthetic" })
+            assertEquals(listOf("info","info","attached/capabilities","info","attached/overview","info","attached/users","info","attached/users/profile"), observed.map { it.first })
+            assertTrue(observed.filter { it.first == "info" }.all { it.third == null && it.second.isEmpty() })
+            assertTrue(observed.filter { it.first != "info" }.all { it.third == "Bearer synthetic" })
             assertEquals(id, obj(observed.last().second)["id"]?.jsonPrimitive?.content)
         } finally { server.stop(0) }
+    }
+
+    private data class TlsFixture(val server: HttpsServer, val profile: ServerProfile, val api: PanelApiClient)
+    private fun secureFixture(): TlsFixture {
+        // Trusted, purpose-built fixture CA/server cert. Production client never uses these certificates.
+        val cert = HeldCertificate.Builder().commonName("WDTT fixture")
+            .addSubjectAlternativeName("127.0.0.1").build()
+        val serverCerts = HandshakeCertificates.Builder().heldCertificate(cert).build()
+        val clientCerts = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+        val server = HttpsServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.httpsConfigurator = HttpsConfigurator(serverCerts.sslContext())
+        val client = OkHttpClient.Builder().sslSocketFactory(clientCerts.sslSocketFactory(), clientCerts.trustManager).build()
+        return TlsFixture(server, ServerProfile("fake", "Mock", "https://127.0.0.1:${server.address.port}", token="synthetic", deploymentMode="attached"), PanelApiClient(client))
+    }
+
+    private fun com.sun.net.httpserver.HttpExchange.reply(code: Int, result: String, headers: Map<String,String> = emptyMap()) {
+        val response = result.toByteArray()
+        responseHeaders.add("Content-Type","application/json")
+        headers.forEach { (k,v) -> responseHeaders.add(k,v) }
+        sendResponseHeaders(code,response.size.toLong())
+        responseBody.use { it.write(response) }
+    }
+
+    @Test fun attachedHttpOrExplicitTrustAllBlockedBeforeAnyRequest(): Unit = runBlocking {
+        val calls = CopyOnWriteArrayList<String>()
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        http.createContext("/") { exchange ->
+            calls.add(exchange.requestURI.path)
+            exchange.reply(200,"""{"ok":true,"result":{"mode":"attached"}}""")
+        }
+        http.start()
+        try {
+            val api = PanelApiClient()
+            val p = ServerProfile("fake","Mock","http://127.0.0.1:${http.address.port}",token="synthetic",deploymentMode="attached")
+            assertTrue(runCatching { api.info(p) }.exceptionOrNull() is com.lebrit.wdttpanel.data.AttachedTransportException)
+            assertTrue(runCatching { api.login(p,"synthetic") }.exceptionOrNull() is com.lebrit.wdttpanel.data.AttachedTransportException)
+            assertTrue(runCatching { api.attachedOverview(p.copy(deploymentMode = "")) }.exceptionOrNull() is com.lebrit.wdttpanel.data.AttachedTransportException)
+            assertTrue(runCatching { api.attachedOverview(p.copy(baseUrl = "https://127.0.0.1:${http.address.port}",allowInsecureTls=true)) }.exceptionOrNull() is com.lebrit.wdttpanel.data.AttachedTransportException)
+            assertTrue(calls.isEmpty())
+        } finally { http.stop(0) }
+    }
+
+    @Test fun unknownInsecureCandidateDiscoverAttachedWithoutCredentials(): Unit = runBlocking {
+        val calls = CopyOnWriteArrayList<Triple<String,String,String?>>()
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        http.createContext("/") { exchange ->
+            calls.add(Triple(exchange.requestURI.path,exchange.requestBody.bufferedReader().use { it.readText() },exchange.requestHeaders.getFirst("Authorization")))
+            exchange.reply(200,"""{"ok":true,"result":{"mode":"attached"}}""")
+        }
+        http.start()
+        try {
+            val api=PanelApiClient()
+            val p=ServerProfile("fake","Mock","http://127.0.0.1:${http.address.port}",token="synthetic")
+            assertTrue(runCatching { api.info(p) }.exceptionOrNull() is com.lebrit.wdttpanel.data.AttachedTransportException)
+            assertTrue(runCatching { api.login(p,"synthetic") }.exceptionOrNull() is com.lebrit.wdttpanel.data.AttachedTransportException)
+            assertTrue(runCatching { api.session(p) }.exceptionOrNull() is com.lebrit.wdttpanel.data.AttachedTransportException)
+            assertTrue(runCatching { api.post(p,"service/restart") }.exceptionOrNull() is com.lebrit.wdttpanel.data.AttachedTransportException)
+            assertEquals(4,calls.size)
+            assertTrue(calls.all { it.first == "/api/v1/info" && it.second.isEmpty() && it.third == null })
+        } finally { http.stop(0) }
+    }
+
+    @Test fun trustedAttachedNeverFollowsRedirectOrReplaysPost(): Unit = runBlocking {
+        val fixture = secureFixture()
+        val requests = CopyOnWriteArrayList<String>()
+        val sinkCalls = CopyOnWriteArrayList<String>()
+        val sink = HttpServer.create(InetSocketAddress("127.0.0.1",0),0)
+        sink.createContext("/") { e -> sinkCalls.add(e.requestURI.path); e.reply(200,"{}") }
+        sink.start()
+        fixture.server.createContext("/api/v1/") { e ->
+            val route=e.requestURI.path.removePrefix("/api/v1/")
+            requests.add(route)
+            e.requestBody.close()
+            when (route) {
+                "info" -> e.reply(200,"""{"ok":true,"result":{"mode":"attached"}}""")
+                "attached/overview" -> e.reply(302,"{}",mapOf("Location" to "http://127.0.0.1:${sink.address.port}/target"))
+                "attached/users/profile" -> e.reply(307,"{}",mapOf("Location" to "/api/v1/target"))
+                "attached/users/create" -> e.reply(503,"{}",mapOf("Retry-After" to "0"))
+                else -> e.reply(200,"{}")
+            }
+        }
+        fixture.server.start()
+        try {
+            val api=fixture.api
+            assertTrue(runCatching { api.attachedOverview(fixture.profile) }.isFailure)
+            assertTrue(runCatching { api.attachedUserAction(fixture.profile,"profile",buildJsonObject { put("id",id) }) }.isFailure)
+            assertTrue(runCatching { api.attachedUserAction(fixture.profile,"create",buildJsonObject { put("label","synthetic") }) }.isFailure)
+            assertEquals(1,requests.count { it == "attached/overview" })
+            assertEquals(1,requests.count { it == "attached/users/profile" })
+            assertEquals(1,requests.count { it == "attached/users/create" })
+            assertFalse(requests.contains("target")); assertTrue(sinkCalls.isEmpty())
+        } finally { fixture.server.stop(0); sink.stop(0) }
+    }
+
+    @Test fun knownAttachedCannotBeDowngradedByInfo(): Unit = runBlocking {
+        val fixture = secureFixture()
+        val paths = CopyOnWriteArrayList<String>()
+        fixture.server.createContext("/") { e ->
+            paths.add(e.requestURI.path)
+            e.reply(200,"""{"ok":true,"result":{"mode":"legacy"}}""")
+        }
+        fixture.server.start()
+        try {
+            assertTrue(runCatching { fixture.api.attachedUserAction(fixture.profile,"create",buildJsonObject { put("label","synthetic") }) }.exceptionOrNull() is com.lebrit.wdttpanel.data.AttachedTransportException)
+            assertEquals(listOf("/api/v1/info"),paths)
+        } finally { fixture.server.stop(0) }
+    }
+
+    @Test fun explicitLegacyHttpCompatibility(): Unit = runBlocking {
+        val http=HttpServer.create(InetSocketAddress("127.0.0.1",0),0)
+        val paths=CopyOnWriteArrayList<String>()
+        http.createContext("/") { e ->
+            val route=e.requestURI.path.removePrefix("/api/v1/")
+            paths.add(route)
+            val body=e.requestBody.bufferedReader().use { it.readText() }
+            when(route) {
+                "info" -> { assertNull(e.requestHeaders.getFirst("Authorization"));assertTrue(body.isEmpty());e.reply(200,"""{"ok":true,"result":{"panel_version":"legacy"}}""") }
+                "auth/login" -> { assertTrue(body.contains("synthetic"));e.reply(200,"""{"ok":true,"result":{"token":"synthetic-token"}}""") }
+                "auth/session" -> { assertEquals("Bearer synthetic-token",e.requestHeaders.getFirst("Authorization"));e.reply(200,"""{"ok":true,"result":{}}""") }
+                else -> e.reply(404,"{}")
+            }
+        }
+        http.start()
+        try {
+            val api=PanelApiClient()
+            val p=ServerProfile("fake","Mock","http://127.0.0.1:${http.address.port}",deploymentMode="legacy",allowInsecureTls=true)
+            val token=api.login(p,"synthetic").token
+            api.session(p.copy(token=token))
+            assertEquals(listOf("info","auth/login","info","auth/session"),paths)
+        } finally { http.stop(0) }
+    }
+
+    @Test fun productionTrustRejectsUntrustedTlsAndConfiguredTrustAll(): Unit = runBlocking {
+        val fixture = secureFixture()
+        val requests = CopyOnWriteArrayList<Triple<String,String,String?>>()
+        fixture.server.createContext("/") { exchange ->
+            requests.add(Triple(exchange.requestURI.path,exchange.requestBody.bufferedReader().use { it.readText() },exchange.requestHeaders.getFirst("Authorization")))
+            exchange.reply(200,"""{"ok":true,"result":{"mode":"attached"}}""")
+        }
+        fixture.server.start()
+        try {
+            // The production client does not trust the fixture CA; no HTTP request completes TLS.
+            assertTrue(runCatching { PanelApiClient().attachedOverview(fixture.profile) }.isFailure)
+            assertTrue(requests.isEmpty())
+            // Even the trusted fixture is rejected if the user explicitly sets trust-all in attached mode.
+            assertTrue(runCatching { fixture.api.attachedOverview(fixture.profile.copy(allowInsecureTls=true)) }.exceptionOrNull() is com.lebrit.wdttpanel.data.AttachedTransportException)
+            assertTrue(requests.isEmpty())
+            // Unclassified legacy candidate may discover mode unauthenticated, but never send a secret.
+            val candidate=fixture.profile.copy(deploymentMode="",allowInsecureTls=true)
+            assertTrue(runCatching { PanelApiClient().login(candidate,"synthetic") }.exceptionOrNull() is com.lebrit.wdttpanel.data.AttachedTransportException)
+            assertEquals(1,requests.size)
+            assertTrue(requests.all { it.first == "/api/v1/info" && it.second.isEmpty() && it.third == null })
+        } finally { fixture.server.stop(0) }
     }
 }

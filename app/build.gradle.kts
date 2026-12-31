@@ -72,5 +72,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:okhttp-tls:5.4.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
